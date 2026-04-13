@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">termux-ai-stack</string>
+    <string name="install_command">curl -sL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash</string>
+    <string name="github_url">https://github.com/lekhanpro/termux-ai-stack</string>
+    <string name="app_description">One-command AI development environment for Android via Termux</string>
+</resources>

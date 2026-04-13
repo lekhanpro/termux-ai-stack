@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TermuxAIStack" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/terminal_green</item>
+        <item name="android:colorPrimaryDark">@color/terminal_green_dark</item>
+        <item name="android:colorAccent">@color/cyan_accent</item>
+        <item name="android:windowBackground">@color/dark_background</item>
+        <item name="android:statusBarColor">@color/dark_background</item>
+        <item name="android:navigationBarColor">@color/dark_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
+</resources>

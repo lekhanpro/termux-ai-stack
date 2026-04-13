@@ -1,0 +1,53 @@
+{
+  "name": "termux-ai-stack",
+  "version": "1.0.0",
+  "description": "Full AI development environment on Android. Ollama + Vector DB + Notebooks + API Server. One command. No root.",
+  "main": "src/cli.js",
+  "bin": {
+    "termux-ai-stack": "src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js",
+    "dashboard": "node src/tui/dashboard.js",
+    "lint": "eslint src/",
+    "test": "node --test src/**/*.test.js"
+  },
+  "keywords": [
+    "termux",
+    "android",
+    "ai",
+    "ollama",
+    "llm",
+    "edge-ai",
+    "mobile",
+    "offline-ai",
+    "chromadb",
+    "vector-db"
+  ],
+  "author": "Lekhan H R <lekhanpro@users.noreply.github.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lekhanpro/termux-ai-stack"
+  },
+  "homepage": "https://github.com/lekhanpro/termux-ai-stack#readme",
+  "bugs": {
+    "url": "https://github.com/lekhanpro/termux-ai-stack/issues"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "blessed": "^0.1.81",
+    "blessed-contrib": "^4.11.0",
+    "chalk": "^4.1.2",
+    "commander": "^12.1.0",
+    "ora": "^5.4.1",
+    "conf": "^10.2.0",
+    "node-fetch": "^2.7.0",
+    "systeminformation": "^5.22.0"
+  },
+  "devDependencies": {
+    "eslint": "^8.56.0"
+  }
+}

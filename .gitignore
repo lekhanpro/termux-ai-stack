@@ -1,0 +1,66 @@
+# node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.npm
+.node_repl_history
+
+# python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+.Python
+.venv/
+venv/
+env/
+.env
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# android
+android/.gradle/
+android/local.properties
+android/app/build/
+android/*.jks
+android/*.keystore
+*.apk
+*.aab
+
+# gradle
+.gradle/
+gradle-wrapper.jar
+
+# ide
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# environment
+.env
+.env.local
+.env.*.local
+litellm-keys.env
+
+# logs
+*.log
+logs/
+
+# output
+dist/
+out/
+
+# tectonic / latex
+*.aux
+*.log
+*.out
+*.pdf
+*.synctex.gz
