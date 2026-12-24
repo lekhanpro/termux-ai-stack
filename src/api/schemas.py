@@ -9,8 +9,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from pydantic import BaseModel, Field
-
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 
 # ---------------------------------------------------------------------------
 # Inference – Generate
@@ -20,7 +19,7 @@ class GenerateRequest(BaseModel):
     """Request body for ``POST /v1/generate``."""
 
     prompt: str = Field(..., min_length=1, description="The prompt to generate from")
-    model: str = Field(default="phi3", description="Ollama model name")
+    model: str | None = Field(default=None, description="Ollama model name (server default if omitted)")
     max_tokens: int = Field(default=256, ge=1, le=4096, description="Maximum tokens to generate")
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Sampling temperature")
     stream: bool = Field(default=False, description="Enable streaming response")
@@ -30,7 +29,7 @@ class GenerateRequest(BaseModel):
             "examples": [
                 {
                     "prompt": "Explain quantum computing in simple terms.",
-                    "model": "phi3",
+                    "model": "phi3:mini",
                     "max_tokens": 256,
                     "temperature": 0.7,
                     "stream": False,
@@ -64,8 +63,13 @@ class ChatRequest(BaseModel):
     """Request body for ``POST /v1/chat``."""
 
     messages: list[ChatMessage] = Field(..., min_length=1)
-    model: str = Field(default="phi3")
-    max_tokens: int = Field(default=256, ge=1, le=4096)
+    model: str | None = Field(default=None)
+    max_tokens: int = Field(
+        default=256,
+        ge=1,
+        le=4096,
+        validation_alias=AliasChoices("max_tokens", "max_completion_tokens"),
+    )
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     stream: bool = Field(default=False)
 
@@ -74,18 +78,25 @@ class ChatRequest(BaseModel):
             "examples": [
                 {
                     "messages": [{"role": "user", "content": "Hello!"}],
-                    "model": "phi3",
+                    "model": "phi3:mini",
                 }
             ]
         }
     }
 
 
+class ChatReply(BaseModel):
+    """The assistant's message. Unlike a request message it may be empty."""
+
+    role: str = "assistant"
+    content: str = ""
+
+
 class ChatChoice(BaseModel):
     """A single chat completion choice."""
 
     index: int = 0
-    message: ChatMessage
+    message: ChatReply
     finish_reason: str = "stop"
 
 
@@ -116,21 +127,36 @@ class ChatResponse(BaseModel):
 class EmbeddingRequest(BaseModel):
     """Request body for ``POST /v1/embeddings``."""
 
-    input: str | list[str] = Field(..., description="Text(s) to embed")
-    model: str = Field(default="phi3")
+    input: str | list[str] = Field(..., min_length=1, description="Text(s) to embed")
+    model: str | None = Field(default=None)
 
     model_config = {
         "json_schema_extra": {
             "examples": [
-                {"input": "Termux is a terminal emulator for Android.", "model": "phi3"}
+                {"input": "Termux is a terminal emulator for Android.", "model": "all-minilm"}
             ]
         }
     }
 
 
-class EmbeddingResponse(BaseModel):
-    """Response body for ``POST /v1/embeddings``."""
+class EmbeddingItem(BaseModel):
+    """One vector, in the shape OpenAI clients expect."""
 
+    object: str = "embedding"
+    index: int = 0
+    embedding: list[float] = []
+
+
+class EmbeddingResponse(BaseModel):
+    """Response body for ``POST /v1/embeddings``.
+
+    ``object``, ``data`` and ``usage`` follow the OpenAI format; ``embedding``
+    and ``dimensions`` are the shorthand this API has always returned.
+    """
+
+    object: str = "list"
+    data: list[EmbeddingItem] = []
+    usage: dict[str, int] = {}
     embedding: list[list[float]] | list[float] = []
     model: str = ""
     dimensions: int = 0
@@ -146,6 +172,12 @@ class RAGIngestRequest(BaseModel):
     documents: list[str] = Field(..., min_length=1)
     metadata: list[dict[str, Any]] | None = None
     collection: str = Field(default="default", min_length=1)
+
+    @model_validator(mode="after")
+    def _metadata_matches_documents(self) -> RAGIngestRequest:
+        if self.metadata is not None and len(self.metadata) != len(self.documents):
+            raise ValueError("metadata must have one entry per document")
+        return self
 
     model_config = {
         "json_schema_extra": {
@@ -214,8 +246,11 @@ class ModelInfo(BaseModel):
 
     name: str
     size: str = ""
+    size_bytes: int = 0
     modified_at: str = ""
     digest: str = ""
+    parameter_size: str = ""
+    quantization: str = ""
 
 
 class ModelPullRequest(BaseModel):
@@ -224,7 +259,7 @@ class ModelPullRequest(BaseModel):
     model: str = Field(..., min_length=1)
 
     model_config = {
-        "json_schema_extra": {"examples": [{"model": "phi3"}]}
+        "json_schema_extra": {"examples": [{"model": "phi3:mini"}]}
     }
 
 
@@ -277,15 +312,3 @@ class StatsResponse(BaseModel):
     total_errors: int = 0
     requests_per_endpoint: dict[str, int] = {}
     uptime_seconds: float = 0.0
-
-
-# ---------------------------------------------------------------------------
-# Generic error
-# ---------------------------------------------------------------------------
-
-class ErrorDetail(BaseModel):
-    """Consistent error envelope."""
-
-    error: str
-    detail: str = ""
-    request_id: str = ""

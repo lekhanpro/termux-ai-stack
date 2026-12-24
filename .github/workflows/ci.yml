@@ -6,29 +6,33 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   shellcheck:
     name: ShellCheck (installer scripts)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run ShellCheck
-        uses: ludeeus/action-shellcheck@master
-        with:
-          scandir: './installer'
-          severity: warning
-          ignore_paths: node_modules
+        # Preinstalled on the runner. -x follows the sourced files.
+        run: shellcheck -x -P SCRIPTDIR -S warning installer/*.sh installer/*/*.sh src/api/startup.sh
 
   lint-python:
     name: Python Lint (ruff)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Install ruff
-        run: pip install ruff
+        run: pip install "$(grep '^ruff==' src/api/requirements-dev.txt)"
       - name: Lint
         run: ruff check src/api/
 
@@ -36,58 +40,66 @@ jobs:
     name: Node.js Lint (eslint)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
       - run: npm ci
       - run: npm run lint
 
   test-node:
-    name: Node.js Tests
+    name: Node.js Tests (${{ matrix.node }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
       - run: npm test
 
   test-python:
-    name: Python API Tests
+    name: Python API Tests (${{ matrix.python }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: src/api/requirements*.txt
       - name: Install dependencies
-        run: pip install -r src/api/requirements.txt pytest pytest-asyncio httpx
+        run: pip install -r src/api/requirements-dev.txt
       - name: Run tests
-        run: pytest src/api/tests/ -v --tb=short
-        continue-on-error: true
+        run: python -m pytest src/api/tests/ -v --tb=short
 
   android-lint:
-    name: Android Lint
+    name: Android Lint and Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/wrapper-validation@v6
+      - uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
           cache: gradle
-      - name: Make gradlew executable
-        run: chmod +x android/gradlew
-      - name: Android Lint
+      - name: Lint and unit tests
         working-directory: android
-        run: ./gradlew lint --no-daemon
-      - name: Upload lint results
-        uses: actions/upload-artifact@v4
+        run: ./gradlew lint testDebugUnitTest --no-daemon
+      - name: Upload reports
+        uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lint-results
-          path: android/app/build/reports/lint-results-debug.html
+          name: android-reports
+          path: android/app/build/reports/

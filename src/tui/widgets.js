@@ -3,122 +3,6 @@
 const blessed = require('blessed');
 
 /**
- * StatusIndicator — colored dot with label for service health.
- * Returns a blessed text element: "● ServiceName"
- */
-function createStatusIndicator(parent, options = {}) {
-  const {
-    top = 0,
-    left = 0,
-    label = 'Service',
-    status = 'unknown',
-  } = options;
-
-  const colors = {
-    running: 'green',
-    stopped: 'red',
-    degraded: 'yellow',
-    unknown: 'gray',
-  };
-
-  const icons = {
-    running: '●',
-    stopped: '●',
-    degraded: '●',
-    unknown: '○',
-  };
-
-  const statusLabels = {
-    running: '✓ Running',
-    stopped: '✗ Stopped',
-    degraded: '⚠ Degraded',
-    unknown: '? Unknown',
-  };
-
-  const element = blessed.text({
-    parent,
-    top,
-    left,
-    content: `{${colors[status] || 'gray'}-fg}${icons[status] || '○'}{/} ${label}  {bold}${statusLabels[status] || status}{/bold}`,
-    tags: true,
-    style: { fg: 'white' },
-  });
-
-  element.updateStatus = function (newStatus) {
-    const c = colors[newStatus] || 'gray';
-    const i = icons[newStatus] || '○';
-    const s = statusLabels[newStatus] || newStatus;
-    this.setContent(`{${c}-fg}${i}{/} ${label}  {bold}${s}{/bold}`);
-  };
-
-  return element;
-}
-
-/**
- * ResourceGauge — progress bar with percentage label.
- * Uses blessed's built-in gauge.
- */
-function createResourceGauge(parent, options = {}) {
-  const {
-    top = 0,
-    left = 0,
-    width = '100%',
-    height = 3,
-    label = 'Resource',
-    percent = 0,
-    barColor = 'green',
-  } = options;
-
-  function getColor(pct) {
-    if (pct > 85) return 'red';
-    if (pct > 65) return 'yellow';
-    return barColor;
-  }
-
-  const container = blessed.box({
-    parent,
-    top,
-    left,
-    width,
-    height,
-    content: '',
-  });
-
-  const labelEl = blessed.text({
-    parent: container,
-    top: 0,
-    left: 0,
-    content: `${label}:`,
-    style: { fg: 'white', bold: true },
-    tags: true,
-  });
-
-  const barWidth = 20;
-
-  const barEl = blessed.text({
-    parent: container,
-    top: 0,
-    left: label.length + 2,
-    content: '',
-    tags: true,
-    style: { fg: 'white' },
-  });
-
-  function render(pct) {
-    const clamped = Math.max(0, Math.min(100, pct));
-    const filled = Math.round((clamped / 100) * barWidth);
-    const empty = barWidth - filled;
-    const color = getColor(clamped);
-    const bar = `{${color}-fg}${'█'.repeat(filled)}{/}${'░'.repeat(empty)} ${clamped}%`;
-    barEl.setContent(bar);
-  }
-
-  render(percent);
-  container.updatePercent = render;
-  return container;
-}
-
-/**
  * LogViewer — scrollable, timestamped log display.
  */
 function createLogViewer(parent, options = {}) {
@@ -168,7 +52,7 @@ function createLogViewer(parent, options = {}) {
       debug: 'gray',
     };
     const color = colors[level] || 'white';
-    this.log(`{gray-fg}[${ts}]{/} {${color}-fg}${message}{/}`);
+    this.log(`{gray-fg}[${ts}]{/} {${color}-fg}${blessed.escape(message)}{/}`);
   };
 
   return box;
@@ -253,21 +137,14 @@ function createHelpOverlay(screen) {
       '  h / ?      Toggle this help',
       '  q / Esc    Quit dashboard',
       '',
-      '{gray-fg}Press any key to close{/}',
+      '{gray-fg}Press h or Esc to close{/}',
     ].join('\n'),
-  });
-
-  help.on('keypress', () => {
-    help.hide();
-    screen.render();
   });
 
   return help;
 }
 
 module.exports = {
-  createStatusIndicator,
-  createResourceGauge,
   createLogViewer,
   createInfoPanel,
   createHelpOverlay,

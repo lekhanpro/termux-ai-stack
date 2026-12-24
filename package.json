@@ -1,7 +1,7 @@
 {
   "name": "termux-ai-stack",
   "version": "1.0.0",
-  "description": "Full AI development environment on Android. Ollama + Vector DB + Notebooks + API Server. One command. No root.",
+  "description": "Full AI development environment on Android. Ollama + Vector DB + API Server. One command. No root.",
   "main": "src/cli.js",
   "bin": {
     "termux-ai-stack": "src/cli.js"
@@ -9,8 +9,8 @@
   "scripts": {
     "start": "node src/cli.js",
     "dashboard": "node src/tui/dashboard.js",
-    "lint": "eslint src/",
-    "test": "node --test src/**/*.test.js"
+    "lint": "eslint .",
+    "test": "node --test \"test/**/*.test.js\""
   },
   "keywords": [
     "termux",
@@ -35,19 +35,25 @@
     "url": "https://github.com/lekhanpro/termux-ai-stack/issues"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.13.0"
   },
   "dependencies": {
     "blessed": "^0.1.81",
-    "blessed-contrib": "^4.11.0",
-    "chalk": "^4.1.2",
-    "commander": "^12.1.0",
-    "ora": "^5.4.1",
-    "conf": "^10.2.0",
-    "node-fetch": "^2.7.0",
-    "systeminformation": "^5.22.0"
+    "chalk": "^6.0.1",
+    "commander": "^15.1.0",
+    "ora": "^10.0.0"
   },
   "devDependencies": {
-    "eslint": "^8.56.0"
-  }
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
+  },
+  "files": [
+    "src/cli.js",
+    "src/lib",
+    "src/tui",
+    "src/api/*.py",
+    "src/api/requirements.txt",
+    "installer"
+  ]
 }

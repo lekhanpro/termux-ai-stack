@@ -11,9 +11,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,9 +28,9 @@ import androidx.compose.ui.unit.sp
 import com.termuxaistack.ui.components.TerminalOutput
 import com.termuxaistack.ui.theme.*
 import com.termuxaistack.util.ApiClient
+import com.termuxaistack.util.ConnectionSettings
 import com.termuxaistack.util.DeviceInfo
 import com.termuxaistack.util.TermuxHelper
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class SetupStep { REQUIREMENTS, INSTALL_TERMUX, RUN_INSTALLER, VERIFY }
@@ -42,8 +44,9 @@ fun SetupScreen(
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
-    var currentStep by remember { mutableStateOf(SetupStep.REQUIREMENTS) }
-    var terminalLines by remember { mutableStateOf(listOf("$ termux-ai-stack setup")) }
+    // Saved, because Android may end this app while the installer runs in Termux
+    var currentStep by rememberSaveable { mutableStateOf(SetupStep.REQUIREMENTS) }
+    var terminalLines by rememberSaveable { mutableStateOf(listOf("$ termux-ai-stack setup")) }
 
     // Requirements check
     val deviceInfo = remember { DeviceInfo.get(context) }
@@ -65,7 +68,7 @@ fun SetupScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onSetupComplete) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -114,7 +117,7 @@ fun SetupScreen(
                         label = "Storage",
                         value = "${DeviceInfo.formatBytes(deviceInfo.availableStorage)} free",
                         passed = hasEnoughStorage,
-                        requirement = "5 GB minimum",
+                        requirement = "4 GB minimum",
                     )
                     RequirementRow(
                         label = "Android",
@@ -150,7 +153,8 @@ fun SetupScreen(
                     Button(
                         onClick = {
                             scope.launch {
-                                terminalLines = terminalLines + "[INFO] Requirements check passed"
+                                terminalLines = terminalLines +
+                                    if (allPassed) "✓ Requirements check passed" else "[WARN] Requirements not met"
                                 currentStep = SetupStep.INSTALL_TERMUX
                             }
                         },
@@ -240,7 +244,7 @@ fun SetupScreen(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    val installCmd = TermuxHelper.getInstallCommand()
+                    val installCmd = TermuxHelper.getInstallCommand(context)
 
                     // Command display
                     Card(
@@ -273,7 +277,7 @@ fun SetupScreen(
                                 },
                                 modifier = Modifier.size(32.dp),
                             ) {
-                                Icon(Icons.Filled.ContentCopy, null, tint = TextTertiary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.ContentCopy, "Copy command", tint = TextTertiary, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -336,7 +340,7 @@ fun SetupScreen(
                     StepHeader(
                         step = 4,
                         title = "Verify Installation",
-                        description = "Check that all services started correctly"
+                        description = "Run \"termux-ai-stack start\" in Termux, then check the services"
                     )
                     Spacer(modifier = Modifier.height(16.dp))
 
@@ -345,21 +349,21 @@ fun SetupScreen(
                             scope.launch {
                                 verifying = true
                                 terminalLines = terminalLines + ">>> Checking API server..."
-                                delay(1500)
-                                val apiClient = ApiClient()
-                                val reachable = apiClient.isServerReachable()
-                                if (reachable) {
-                                    terminalLines = terminalLines + "✓ API server is running"
-                                    val health = apiClient.getHealth()
-                                    if (health is ApiClient.ApiResult.Success) {
-                                        terminalLines = terminalLines +
-                                                "✓ Ollama: ${health.data.ollama}" +
-                                                "✓ ChromaDB: ${health.data.chromadb}"
+                                val connection = ConnectionSettings.load(context)
+                                when (val health = ApiClient(connection).getHealth()) {
+                                    is ApiClient.ApiResult.Success -> {
+                                        terminalLines = terminalLines + "✓ API server is running" +
+                                            health.data.services.map { service ->
+                                                if (service.status == "ok") "✓ ${service.name}: running"
+                                                else "✗ ${service.name}: ${service.status}"
+                                            }
+                                        verified = true
                                     }
-                                    verified = true
-                                } else {
-                                    terminalLines = terminalLines + "✗ Cannot reach API server at localhost:8000"
-                                    terminalLines = terminalLines + "# Make sure the installer completed successfully"
+                                    is ApiClient.ApiResult.Error -> {
+                                        terminalLines = terminalLines +
+                                            "✗ Cannot reach the API server on port ${connection.port}" +
+                                            "# Run in Termux: termux-ai-stack start"
+                                    }
                                 }
                                 verifying = false
                             }

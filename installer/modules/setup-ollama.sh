@@ -1,287 +1,91 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# shellcheck shell=bash
+#!/usr/bin/env bash
 # =============================================================================
 # termux-ai-stack — Ollama Installer Module
 # =============================================================================
-# Downloads and installs Ollama for the detected architecture, pulls a default
-# model, and configures a background service wrapper.
+# Installs Ollama and pulls the models. On Termux it comes from the Termux
+# package repository: the binaries on ollama.com need glibc and do not run on
+# Android.
 #
-# Globals expected (set by the main installer or sourced utilities):
-#   ARCH          — target architecture (aarch64 | arm | x86_64)
-#   INSTALL_DIR   — base install path (~/.termux-ai-stack)
-#   LOG_FILE      — path to the install log
+# Globals expected:
+#   INSTALL_DIR, LOG_FILE (the CLI must be installed already)
 #
 # Usage:
 #   source modules/setup-ollama.sh
-#   setup_ollama [--model <name>]
+#   setup_ollama <model>...
 # =============================================================================
 
 [[ -n "${_SETUP_OLLAMA_LOADED:-}" ]] && return 0
 _SETUP_OLLAMA_LOADED=1
 
 # ---------------------------------------------------------------------------
-# Constants
+# Pick a model the device can hold in memory
 # ---------------------------------------------------------------------------
-OLLAMA_INSTALL_DIR="${INSTALL_DIR:-$HOME/.termux-ai-stack}/ollama"
-OLLAMA_BIN="${OLLAMA_INSTALL_DIR}/bin/ollama"
-OLLAMA_SERVICE="${INSTALL_DIR:-$HOME/.termux-ai-stack}/services/ollama"
-OLLAMA_DEFAULT_MODEL="phi3:mini"
-OLLAMA_HOST="${OLLAMA_HOST:-127.0.0.1}"
-OLLAMA_PORT="${OLLAMA_PORT:-11434}"
-
-# ---------------------------------------------------------------------------
-# Determine the download URL for the current architecture
-# ---------------------------------------------------------------------------
-_ollama_download_url() {
-    local base="https://github.com/ollama/ollama/releases/latest/download"
-
-    case "${ARCH:-aarch64}" in
-        aarch64)  echo "${base}/ollama-linux-arm64"   ;;
-        arm)      echo "${base}/ollama-linux-arm"     ;;
-        x86_64)   echo "${base}/ollama-linux-amd64"   ;;
-        *)
-            error "No Ollama binary available for architecture: ${ARCH}"
-            return 1
-            ;;
-    esac
+# Limits are a little below the advertised size, because Android reports less
+# RAM than is on the box (a "4 GB" phone shows about 3.6 GB).
+default_model_for_ram() {
+    local ram_mb="${1:-0}"
+    if   (( ram_mb >= 5000 )); then echo "phi3:mini"
+    elif (( ram_mb >= 3300 )); then echo "llama3.2:1b"
+    else                            echo "tinyllama:1.1b"
+    fi
 }
 
-# ---------------------------------------------------------------------------
-# Download & install the Ollama binary
-# ---------------------------------------------------------------------------
 _install_ollama_binary() {
-    local url
-    url=$(_ollama_download_url) || return 1
-
-    mkdir -p "${OLLAMA_INSTALL_DIR}/bin"
-
-    if [[ -x "$OLLAMA_BIN" ]]; then
-        local current_version
-        current_version=$("$OLLAMA_BIN" --version 2>/dev/null || echo "unknown")
-        info "Ollama already installed (${current_version}) — updating"
+    if command -v ollama &>/dev/null; then
+        success "Ollama already installed"
+        return 0
     fi
 
-    info "Downloading Ollama from ${CYAN}${url}${RESET}"
-    start_spinner "Downloading Ollama binary…"
-
-    if curl -fSL --progress-bar -o "${OLLAMA_BIN}.tmp" "$url" 2>>"${LOG_FILE:-/dev/null}"; then
-        mv "${OLLAMA_BIN}.tmp" "$OLLAMA_BIN"
-        chmod +x "$OLLAMA_BIN"
-        stop_spinner 0 "Ollama binary downloaded"
-    else
-        rm -f "${OLLAMA_BIN}.tmp"
-        stop_spinner 1 "Failed to download Ollama"
+    if ! is_termux; then
+        error "Ollama is not installed"
+        info "Install it from ${CYAN}https://ollama.com/download${RESET} and run this installer again"
         return 1
     fi
 
-    # Verify binary works
-    if "$OLLAMA_BIN" --version &>/dev/null; then
-        local version
-        version=$("$OLLAMA_BIN" --version 2>&1)
-        success "Ollama installed: ${BOLD}${version}${RESET}"
+    if [[ "${ARCH:-}" != "aarch64" && "${ARCH:-}" != "x86_64" ]]; then
+        error "Termux provides Ollama only for 64-bit devices (this one: ${ARCH:-unknown})"
+        return 1
+    fi
+
+    start_spinner "Installing the ollama package…"
+    if pkg install -y ollama >>"$LOG_FILE" 2>&1 </dev/null; then
+        stop_spinner 0 "Ollama installed"
+        # Tells the uninstaller that the package is ours to remove
+        touch "${INSTALL_DIR}/config/ollama-from-pkg"
     else
-        error "Ollama binary verification failed"
+        stop_spinner 1 "" "Failed to install the ollama package"
         return 1
     fi
 }
 
 # ---------------------------------------------------------------------------
-# Pull a model
+# Pull models through a server that is stopped again afterwards
 # ---------------------------------------------------------------------------
-_pull_model() {
-    local model="${1:-$OLLAMA_DEFAULT_MODEL}"
+_pull_models() {
+    local cli="${INSTALL_DIR}/bin/termux-ai-stack"
+    local failed=0 model
 
-    info "Pulling model: ${BOLD}${model}${RESET}"
-    info "This may take several minutes depending on your connection…"
-
-    # Ensure Ollama server is running for the pull
-    _start_ollama_server_temp
-
-    start_spinner "Pulling ${model}…"
-
-    if "$OLLAMA_BIN" pull "$model" >>"${LOG_FILE:-/dev/null}" 2>&1; then
-        stop_spinner 0 "Model ${BOLD}${model}${RESET} pulled successfully"
-    else
-        stop_spinner 1 "Failed to pull model ${model}"
-        warn "You can pull it later with: ${CYAN}ollama pull ${model}${RESET}"
-        _stop_ollama_server_temp
+    if ! "$cli" start --only ollama >>"$LOG_FILE" 2>&1 </dev/null; then
+        error "The Ollama server did not start. See ${INSTALL_DIR}/logs/ollama.log"
         return 1
     fi
 
-    _stop_ollama_server_temp
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# Temporary server management (for model pulls)
-# ---------------------------------------------------------------------------
-_OLLAMA_TEMP_PID=""
-
-_start_ollama_server_temp() {
-    export OLLAMA_HOST="${OLLAMA_HOST}:${OLLAMA_PORT}"
-
-    "$OLLAMA_BIN" serve >>"${LOG_FILE:-/dev/null}" 2>&1 &
-    _OLLAMA_TEMP_PID=$!
-
-    # Wait for the server to become ready
-    local retries=0
-    while [[ $retries -lt 30 ]]; do
-        if curl -s "http://${OLLAMA_HOST}:${OLLAMA_PORT}/api/version" &>/dev/null; then
-            debug "Ollama server ready (PID ${_OLLAMA_TEMP_PID})"
-            return 0
+    for model in "$@"; do
+        start_spinner "Pulling ${model} (this may take several minutes)…"
+        if "$cli" models pull "$model" >>"$LOG_FILE" 2>&1 </dev/null; then
+            stop_spinner 0 "Model ${BOLD}${model}${RESET} ready"
+        else
+            stop_spinner 1 "" "Failed to pull ${model}"
+            info "Try again later with: ${CYAN}termux-ai-stack models pull ${model}${RESET}"
+            failed=1
         fi
-        sleep 1
-        retries=$((retries + 1))
     done
 
-    warn "Ollama server may not be fully ready"
-    return 0
+    # Leaves a server alone that was not started by us
+    "$cli" stop --only ollama >>"$LOG_FILE" 2>&1 </dev/null || true
+    return "$failed"
 }
 
-_stop_ollama_server_temp() {
-    if [[ -n "$_OLLAMA_TEMP_PID" ]]; then
-        kill "$_OLLAMA_TEMP_PID" 2>/dev/null
-        wait "$_OLLAMA_TEMP_PID" 2>/dev/null
-        _OLLAMA_TEMP_PID=""
-    fi
-}
-
-# ---------------------------------------------------------------------------
-# Create service / daemon wrapper
-# ---------------------------------------------------------------------------
-_create_service() {
-    mkdir -p "${OLLAMA_SERVICE}"
-
-    # --- Start script ---
-    cat > "${OLLAMA_SERVICE}/start.sh" << 'STARTEOF'
-#!/usr/bin/env bash
-# Start the Ollama server as a background daemon
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-STACK_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
-OLLAMA_BIN="${STACK_DIR}/ollama/bin/ollama"
-PID_FILE="${SCRIPT_DIR}/ollama.pid"
-LOG_FILE="${SCRIPT_DIR}/ollama.log"
-
-export OLLAMA_HOST="${OLLAMA_HOST:-127.0.0.1:11434}"
-export OLLAMA_MODELS="${OLLAMA_MODELS:-${STACK_DIR}/ollama/models}"
-
-if [[ -f "$PID_FILE" ]]; then
-    existing_pid=$(cat "$PID_FILE")
-    if kill -0 "$existing_pid" 2>/dev/null; then
-        echo "Ollama is already running (PID ${existing_pid})"
-        exit 0
-    fi
-    rm -f "$PID_FILE"
-fi
-
-mkdir -p "$(dirname "$LOG_FILE")"
-
-nohup "$OLLAMA_BIN" serve >> "$LOG_FILE" 2>&1 &
-echo $! > "$PID_FILE"
-echo "Ollama started (PID $(cat "$PID_FILE")), listening on ${OLLAMA_HOST}"
-STARTEOF
-    chmod +x "${OLLAMA_SERVICE}/start.sh"
-
-    # --- Stop script ---
-    cat > "${OLLAMA_SERVICE}/stop.sh" << 'STOPEOF'
-#!/usr/bin/env bash
-# Stop the Ollama daemon
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PID_FILE="${SCRIPT_DIR}/ollama.pid"
-
-if [[ ! -f "$PID_FILE" ]]; then
-    echo "Ollama is not running (no PID file)"
-    exit 0
-fi
-
-pid=$(cat "$PID_FILE")
-if kill -0 "$pid" 2>/dev/null; then
-    kill "$pid"
-    echo "Ollama stopped (PID ${pid})"
-else
-    echo "Ollama process ${pid} is not running"
-fi
-rm -f "$PID_FILE"
-STOPEOF
-    chmod +x "${OLLAMA_SERVICE}/stop.sh"
-
-    # --- Status script ---
-    cat > "${OLLAMA_SERVICE}/status.sh" << 'STATUSEOF'
-#!/usr/bin/env bash
-# Check Ollama daemon status
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PID_FILE="${SCRIPT_DIR}/ollama.pid"
-
-if [[ ! -f "$PID_FILE" ]]; then
-    echo "Ollama is not running"
-    exit 1
-fi
-
-pid=$(cat "$PID_FILE")
-if kill -0 "$pid" 2>/dev/null; then
-    echo "Ollama is running (PID ${pid})"
-    exit 0
-else
-    echo "Ollama is not running (stale PID file)"
-    rm -f "$PID_FILE"
-    exit 1
-fi
-STATUSEOF
-    chmod +x "${OLLAMA_SERVICE}/status.sh"
-
-    success "Service scripts created in ${OLLAMA_SERVICE}"
-}
-
-# ---------------------------------------------------------------------------
-# Create a convenience symlink / shell wrapper
-# ---------------------------------------------------------------------------
-_create_wrapper() {
-    local wrapper_dir="${INSTALL_DIR:-$HOME/.termux-ai-stack}/bin"
-    mkdir -p "$wrapper_dir"
-
-    cat > "${wrapper_dir}/ollama" << WRAPEOF
-#!/usr/bin/env bash
-# Convenience wrapper for Ollama
-exec "${OLLAMA_BIN}" "\$@"
-WRAPEOF
-    chmod +x "${wrapper_dir}/ollama"
-
-    debug "Wrapper created: ${wrapper_dir}/ollama"
-}
-
-# ---------------------------------------------------------------------------
-# Main entry point
-# ---------------------------------------------------------------------------
 setup_ollama() {
-    local model="$OLLAMA_DEFAULT_MODEL"
-
-    # Parse arguments
-    while [[ $# -gt 0 ]]; do
-        case "$1" in
-            --model)  model="$2"; shift 2 ;;
-            --model=*) model="${1#*=}"; shift ;;
-            *)        shift ;;
-        esac
-    done
-
-    info "Setting up Ollama…"
-
-    _install_ollama_binary || return 1
-    _create_service
-    _create_wrapper
-
-    # Pull the default model
-    _pull_model "$model"
-    local pull_status=$?
-
-    # Create models directory
-    mkdir -p "${OLLAMA_INSTALL_DIR}/models"
-
-    if [[ $pull_status -eq 0 ]]; then
-        success "Ollama setup complete with model ${BOLD}${model}${RESET}"
-    else
-        warn "Ollama installed but model pull failed — pull manually later"
-    fi
-
-    return 0
+    _install_ollama_binary && _pull_models "$@"
 }

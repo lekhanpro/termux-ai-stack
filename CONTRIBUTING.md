@@ -16,7 +16,7 @@ First off, thank you for considering contributing! termux-ai-stack is built for 
 
 ## Code of Conduct
 
-This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating, you agree to uphold it.
+This project follows the [Contributor Covenant Code of Conduct](https://www.contributor-covenant.org/version/2/1/code_of_conduct/). By participating, you agree to uphold it.
 
 ---
 
@@ -30,8 +30,9 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
    ```
 3. **Install dependencies**:
    ```bash
-   npm install              # Node.js CLI/TUI
-   pip install -r src/api/requirements.txt  # Python API
+   npm ci                   # Node.js CLI/TUI (Node.js 22.13+)
+   python3 -m venv .venv    # Python API (Python 3.11+)
+   .venv/bin/pip install -r src/api/requirements-dev.txt
    ```
 4. **Create a branch**:
    ```bash
@@ -46,29 +47,32 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 
 ### Node.js CLI (no Android device needed)
 ```bash
-npm install
-node src/cli.js --help       # Test CLI
-node src/tui/dashboard.js    # Test TUI (opens terminal dashboard)
+node src/cli.js --help       # Run the CLI
+node src/cli.js dashboard    # Run the TUI
+npm run lint
+npm test                     # Uses a fake Ollama and a temporary home directory
 ```
 
 ### Python API
 ```bash
-cd src/api
-pip install -r requirements.txt
-uvicorn main:app --reload    # Starts at localhost:8000
+source .venv/bin/activate
+bash src/api/startup.sh      # Starts at localhost:8000, reloads on changes
+ruff check src/api
+python -m pytest src/api/tests
 ```
 
 ### Installer Scripts (needs Termux or Linux)
 ```bash
-bash -n installer/install.sh    # Syntax check without running
-shellcheck installer/install.sh # Full lint (install shellcheck first)
+shellcheck -x -P SCRIPTDIR -S warning installer/*.sh installer/*/*.sh
 ```
+
+Run from a clone, `bash installer/install.sh` installs that clone. The `curl | bash` command always installs the `main` branch from GitHub.
 
 ### Android App
 ```bash
 cd android
 ./gradlew assembleDebug      # Build debug APK
-./gradlew lint               # Run Android lint
+./gradlew lint testDebugUnitTest
 ```
 
 ---
@@ -77,22 +81,24 @@ cd android
 
 ```
 termux-ai-stack/
-├── installer/               # Shell installer scripts
+├── installer/               # Shell scripts
 │   ├── install.sh           # Main installer entry point
 │   ├── uninstall.sh         # Uninstaller
+│   ├── service.sh           # Starts and stops the services
 │   ├── modules/             # Individual component installers
 │   │   ├── setup-ollama.sh
-│   │   ├── setup-chromadb.sh
-│   │   ├── setup-api.sh
-│   │   └── setup-dashboard.sh
+│   │   ├── setup-api.sh     # API server and ChromaDB
+│   │   └── setup-dashboard.sh  # CLI and dashboard
 │   └── utils/               # Shared utilities
 │       ├── colors.sh        # Color/formatting helpers
+│       ├── env.sh           # Termux detection, Ubuntu container
 │       └── checks.sh        # System requirement checks
 ├── src/
 │   ├── cli.js               # Main CLI entry point (npx termux-ai-stack)
 │   ├── lib/                 # Shared Node.js libraries
 │   │   ├── config.js        # Configuration manager
-│   │   ├── services.js      # Service start/stop/health
+│   │   ├── services.js      # Service start/stop/health (through service.sh)
+│   │   ├── logs.js          # Follows the service logs
 │   │   ├── system.js        # System information
 │   │   ├── models.js        # Model management
 │   │   └── doctor.js        # Diagnostics
@@ -106,15 +112,17 @@ termux-ai-stack/
 │       ├── middleware.py    # Custom middleware
 │       ├── schemas.py       # Pydantic models
 │       ├── config.py        # API configuration
-│       └── stats.py         # Request statistics
+│       ├── stats.py         # Request statistics
+│       └── tests/           # pytest suite
+├── test/                    # Node.js tests
 ├── android/                 # Android companion app
-│   └── app/src/main/
-│       ├── java/com/termuxaistack/
-│       └── res/
-├── .github/
-│   ├── workflows/           # GitHub Actions
-│   └── ISSUE_TEMPLATE/      # Issue templates
-└── docs/                    # Additional documentation
+│   └── app/src/
+│       ├── main/java/com/termuxaistack/
+│       ├── main/res/
+│       └── test/            # Unit tests
+└── .github/
+    ├── workflows/           # GitHub Actions
+    └── ISSUE_TEMPLATE/      # Issue templates
 ```
 
 ---
@@ -131,7 +139,7 @@ Use the [bug report template](.github/ISSUE_TEMPLATE/bug_report.md). Include:
 Use the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md). Explain the use case — who benefits and how.
 
 ### 📱 Device Testing
-Test on a new device and add it to [docs/SUPPORTED_DEVICES.md](docs/SUPPORTED_DEVICES.md). This is one of the most valuable contributions.
+Test on your device and open an issue with the model, RAM, Android version, and the speed that `ollama run <model> --verbose` prints. This is one of the most valuable contributions.
 
 ### 📖 Documentation
 Fix typos, improve explanations, add examples. Documentation PRs are always welcome.
@@ -184,7 +192,7 @@ Look for issues labeled:
 5. **Reference issues** — use "Fixes #123" in the PR description
 
 ### PR Checklist
-- [ ] Tests pass (`npm test`, `ruff check`, `shellcheck`)
+- [ ] Tests and linters pass (`npm test`, `pytest`, `ruff check`, `shellcheck`)
 - [ ] Code follows style guidelines
 - [ ] Documentation updated (if applicable)
 - [ ] Tested on Android/Termux (if touching installer/API)
@@ -194,8 +202,7 @@ Look for issues labeled:
 
 ## 💬 Need Help?
 
-- Open a [Discussion](https://github.com/lekhanpro/termux-ai-stack/discussions)
 - Check existing [Issues](https://github.com/lekhanpro/termux-ai-stack/issues)
-- Tag `@lekhanpro` in your issue
+- [Open a new one](https://github.com/lekhanpro/termux-ai-stack/issues/new/choose) and tag `@lekhanpro`
 
 Thank you for making termux-ai-stack better! 🚀

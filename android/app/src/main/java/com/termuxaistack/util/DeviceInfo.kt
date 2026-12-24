@@ -5,8 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.util.Locale
 
 data class DeviceInfoData(
     val model: String,
@@ -56,10 +55,10 @@ object DeviceInfo {
     fun formatBytes(bytes: Long): String {
         val gb = bytes / (1024.0 * 1024.0 * 1024.0)
         return if (gb >= 1.0) {
-            String.format("%.1f GB", gb)
+            String.format(Locale.US, "%.1f GB", gb)
         } else {
             val mb = bytes / (1024.0 * 1024.0)
-            String.format("%.0f MB", mb)
+            String.format(Locale.US, "%.0f MB", mb)
         }
     }
 
@@ -70,12 +69,13 @@ object DeviceInfo {
     fun hasEnoughRam(context: Context): Boolean {
         val info = get(context)
         val totalGb = info.totalRam / (1024.0 * 1024.0 * 1024.0)
-        return totalGb >= 3.0
+        // A "3 GB" phone reports less; same limit as installer/utils/checks.sh
+        return totalGb >= 2.55
     }
 
     fun hasEnoughStorage(context: Context): Boolean {
         val info = get(context)
         val availGb = info.availableStorage / (1024.0 * 1024.0 * 1024.0)
-        return availGb >= 5.0
+        return availGb >= 4.0
     }
 }

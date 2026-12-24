@@ -2,15 +2,18 @@
 
 const os = require('os');
 const fs = require('fs');
-const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 function isTermux() {
   return (
     !!process.env.TERMUX_VERSION ||
-    !!process.env.PREFIX && process.env.PREFIX.includes('com.termux') ||
+    !!process.env.PREFIX?.includes('com.termux') ||
     fs.existsSync('/data/data/com.termux')
   );
+}
+
+function getprop(name) {
+  return execFileSync('getprop', [name], { encoding: 'utf8' }).trim();
 }
 
 function getArch() {
@@ -20,7 +23,7 @@ function getArch() {
 function getAndroidVersion() {
   if (!isTermux()) return null;
   try {
-    return execSync('getprop ro.build.version.release', { encoding: 'utf8' }).trim();
+    return getprop('ro.build.version.release');
   } catch {
     return 'unknown';
   }
@@ -29,9 +32,7 @@ function getAndroidVersion() {
 function getDeviceModel() {
   if (!isTermux()) return os.hostname();
   try {
-    const brand = execSync('getprop ro.product.brand', { encoding: 'utf8' }).trim();
-    const model = execSync('getprop ro.product.model', { encoding: 'utf8' }).trim();
-    return `${brand} ${model}`;
+    return `${getprop('ro.product.brand')} ${getprop('ro.product.model')}`;
   } catch {
     return 'unknown';
   }
@@ -53,65 +54,39 @@ function getMemoryInfo() {
 }
 
 function getCpuInfo() {
-  const cpus = os.cpus();
+  // os.cpus() is empty on Android, where apps cannot read /proc/stat
+  const cores = os.cpus().length || os.availableParallelism();
   const load = os.loadavg();
   return {
-    model: cpus[0] ? cpus[0].model.trim() : 'unknown',
-    cores: cpus.length,
+    cores,
     loadAvg1m: load[0],
-    loadAvg5m: load[1],
-    loadAvg15m: load[2],
-    usagePercent: Math.min(100, Math.round((load[0] / cpus.length) * 100)),
+    usagePercent: Math.min(100, Math.round((load[0] / cores) * 100)),
   };
 }
 
 function getDiskInfo() {
-  const homeDir = os.homedir();
   try {
-    if (process.platform === 'win32') {
-      const drive = homeDir.substring(0, 2);
-      const out = execSync(`wmic logicaldisk where "DeviceID='${drive}'" get Size,FreeSpace /format:csv`, {
-        encoding: 'utf8',
-      });
-      const lines = out.trim().split('\n').filter(l => l.trim());
-      if (lines.length >= 2) {
-        const parts = lines[lines.length - 1].split(',');
-        const free = parseInt(parts[1], 10);
-        const total = parseInt(parts[2], 10);
-        return {
-          total,
-          free,
-          used: total - free,
-          totalGB: (total / (1024 ** 3)).toFixed(1),
-          freeGB: (free / (1024 ** 3)).toFixed(1),
-          usedGB: ((total - free) / (1024 ** 3)).toFixed(1),
-          usagePercent: Math.round(((total - free) / total) * 100),
-        };
-      }
-    } else {
-      const out = execSync(`df -B1 "${homeDir}" | tail -1`, { encoding: 'utf8' });
-      const parts = out.trim().split(/\s+/);
-      const total = parseInt(parts[1], 10);
-      const used = parseInt(parts[2], 10);
-      const free = parseInt(parts[3], 10);
-      return {
-        total,
-        free,
-        used,
-        totalGB: (total / (1024 ** 3)).toFixed(1),
-        freeGB: (free / (1024 ** 3)).toFixed(1),
-        usedGB: (used / (1024 ** 3)).toFixed(1),
-        usagePercent: Math.round((used / total) * 100),
-      };
-    }
+    const stats = fs.statfsSync(os.homedir());
+    const total = stats.blocks * stats.bsize;
+    const free = stats.bavail * stats.bsize;
+    const used = total - stats.bfree * stats.bsize;
+    return {
+      total,
+      free,
+      used,
+      totalGB: (total / (1024 ** 3)).toFixed(1),
+      freeGB: (free / (1024 ** 3)).toFixed(1),
+      usedGB: (used / (1024 ** 3)).toFixed(1),
+      // Like df: relative to what this user can write
+      usagePercent: Math.round((used / (used + free)) * 100),
+    };
   } catch {
-    // fallback
+    return {
+      total: 0, free: 0, used: 0,
+      totalGB: '?', freeGB: '?', usedGB: '?',
+      usagePercent: 0,
+    };
   }
-  return {
-    total: 0, free: 0, used: 0,
-    totalGB: '?', freeGB: '?', usedGB: '?',
-    usagePercent: 0,
-  };
 }
 
 function getUptime() {

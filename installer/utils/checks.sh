@@ -1,5 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# shellcheck shell=bash
+#!/usr/bin/env bash
 # =============================================================================
 # termux-ai-stack — System Check Utilities
 # =============================================================================
@@ -9,6 +8,10 @@
 #
 # Usage: source "$(dirname "$0")/utils/checks.sh"
 # =============================================================================
+
+# Every check takes its limits as optional arguments; the installer uses the
+# defaults. ShellCheck before 0.10 reports that.
+# shellcheck disable=SC2120
 
 [[ -n "${_CHECKS_SH_LOADED:-}" ]] && return 0
 _CHECKS_SH_LOADED=1
@@ -28,7 +31,8 @@ check_architecture() {
             ;;
         armv7l|armv8l|arm)
             ARCH="arm"
-            warn "Architecture: ${BOLD}arm${RESET} (32-bit) — some features may be limited"
+            error "Architecture: ${BOLD}arm${RESET} (32-bit) — Ollama needs a 64-bit device"
+            return 1
             ;;
         x86_64|amd64)
             ARCH="x86_64"
@@ -36,7 +40,8 @@ check_architecture() {
             ;;
         i686|i386)
             ARCH="x86"
-            warn "Architecture: ${BOLD}x86${RESET} (32-bit) — limited support"
+            error "Architecture: ${BOLD}x86${RESET} (32-bit) — Ollama needs a 64-bit device"
+            return 1
             ;;
         *)
             error "Unsupported architecture: ${BOLD}${ARCH}${RESET}"
@@ -52,8 +57,10 @@ check_architecture() {
 # RAM Check
 # ---------------------------------------------------------------------------
 # Verifies that the device has at least MIN_RAM_MB megabytes of total memory.
+# Sets the global TOTAL_RAM_MB.
 check_ram() {
-    local min_ram_mb="${1:-3072}"  # default 3 GB
+    # A "3 GB" phone: Android keeps part of the memory out of MemTotal
+    local min_ram_mb="${1:-2600}"
     local total_ram_kb=0
     local total_ram_mb=0
 
@@ -77,6 +84,8 @@ check_ram() {
         return 1
     fi
 
+    # shellcheck disable=SC2034  # read by install.sh to choose a model
+    TOTAL_RAM_MB="$total_ram_mb"
     success "RAM: ${BOLD}${total_ram_mb} MB${RESET} (minimum ${min_ram_mb} MB)"
     return 0
 }
@@ -117,11 +126,7 @@ check_storage() {
 check_termux() {
     IS_TERMUX=0
 
-    if [[ -d /data/data/com.termux ]]; then
-        IS_TERMUX=1
-    elif [[ "$PREFIX" == *"com.termux"* ]]; then
-        IS_TERMUX=1
-    elif [[ -n "${TERMUX_VERSION:-}" ]]; then
+    if is_termux; then
         IS_TERMUX=1
     fi
 
@@ -193,43 +198,6 @@ check_internet() {
 }
 
 # ---------------------------------------------------------------------------
-# Dependency Checker
-# ---------------------------------------------------------------------------
-# Verifies that a list of required command-line tools is available.
-# Missing tools are collected and reported in a single error message.
-check_dependencies() {
-    local required=("${@:-curl git python3 node}")
-    local missing=()
-
-    for cmd in "${required[@]}"; do
-        if ! command -v "$cmd" &>/dev/null; then
-            missing+=("$cmd")
-        fi
-    done
-
-    if [[ ${#missing[@]} -gt 0 ]]; then
-        error "Missing dependencies: ${BOLD}${missing[*]}${RESET}"
-        info "Install them with: ${CYAN}pkg install ${missing[*]}${RESET}"
-        return 1
-    fi
-
-    success "All required tools present: ${BOLD}${required[*]}${RESET}"
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# proot-distro Check
-# ---------------------------------------------------------------------------
-check_proot() {
-    if command -v proot-distro &>/dev/null; then
-        success "proot-distro: ${BOLD}installed${RESET}"
-        return 0
-    fi
-    info "proot-distro not found — will install"
-    return 1
-}
-
-# ---------------------------------------------------------------------------
 # Aggregate System Check
 # ---------------------------------------------------------------------------
 # Runs all checks and returns the number of critical failures.
@@ -240,11 +208,11 @@ run_all_checks() {
     hr
 
     check_termux
-    check_architecture   || (( failures++ ))
-    check_android_version || (( failures++ ))
-    check_ram            || (( failures++ ))
-    check_storage        || (( failures++ ))
-    check_internet       || (( failures++ ))
+    check_architecture   || failures=$((failures + 1))
+    check_android_version || failures=$((failures + 1))
+    check_ram            || failures=$((failures + 1))
+    check_storage        || failures=$((failures + 1))
+    check_internet       || failures=$((failures + 1))
 
     hr
 

@@ -20,7 +20,8 @@ Fixes #<!-- issue number -->
 - [ ] Tested on Android/Termux
 - [ ] Ran `npm test`
 - [ ] Ran `shellcheck` on changed scripts
-- [ ] Ran `ruff check src/api/` on changed Python
+- [ ] Ran `ruff check src/api/` and `pytest src/api/tests` on changed Python
+- [ ] Ran `./gradlew lint testDebugUnitTest` on changed Kotlin
 
 ## Checklist
 - [ ] Code follows project style guidelines
