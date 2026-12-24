@@ -1,0 +1,4 @@
+target-version = "py311"
+line-length = 100
+# The API modules import each other by plain name (uvicorn runs with --app-dir).
+src = [".", "tests"]

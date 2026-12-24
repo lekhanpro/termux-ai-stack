@@ -6,17 +6,19 @@ backed by Ollama and ChromaDB, optimized for Android / Termux.
 
 from __future__ import annotations
 
+import json
 import logging
 import platform
 import time
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator
+from typing import Any
 
 import psutil
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 
 from config import get_settings
 from middleware import (
@@ -29,14 +31,14 @@ from middleware import (
 from ollama_client import OllamaClient, OllamaError
 from schemas import (
     ChatChoice,
-    ChatMessage,
+    ChatReply,
     ChatRequest,
     ChatResponse,
     ChatUsage,
     CollectionInfo,
+    EmbeddingItem,
     EmbeddingRequest,
     EmbeddingResponse,
-    ErrorDetail,
     GenerateRequest,
     GenerateResponse,
     HealthResponse,
@@ -88,16 +90,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Initialise Ollama client
     ollama = OllamaClient()
-    ok = await ollama.health()
-    if ok:
+    if await ollama.health():
         logger.info("✓ Ollama is reachable at %s", settings.ollama_host)
     else:
         logger.warning("✗ Ollama is NOT reachable at %s — inference endpoints will fail", settings.ollama_host)
 
     # Initialise vector store
     vector_store = VectorStore(ollama=ollama)
-    if vector_store.available:
-        logger.info("✓ ChromaDB initialised at %s", settings.chromadb_path)
+    if await vector_store.available():
+        logger.info("✓ ChromaDB ready at %s", settings.chromadb_url or settings.chromadb_path)
     else:
         logger.warning("✗ ChromaDB unavailable — RAG endpoints will fail")
 
@@ -108,7 +109,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Shutdown
     logger.info("Shutting down termux-ai-stack API…")
     await ollama.close()
-    await vector_store.close()
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +129,7 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# -- Middleware (order matters: outermost first) ----------------------------
+# -- Middleware (the last one added runs first) ------------------------------
 app.add_middleware(ErrorHandlerMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(APIKeyMiddleware)
@@ -137,8 +137,10 @@ app.add_middleware(LoggingMiddleware)
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    # Any website open in the phone's browser can send requests to localhost, so
+    # other origins must be allowed explicitly.
+    allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -148,12 +150,41 @@ app.add_middleware(
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _error(status_code: int, error: str, detail: str = "", request_id: str = "") -> JSONResponse:
-    """Return a consistent JSON error response."""
-    return JSONResponse(
-        status_code=status_code,
-        content=ErrorDetail(error=error, detail=detail, request_id=request_id).model_dump(),
-    )
+def _http_error(exc: OllamaError | VectorStoreError) -> HTTPException:
+    """Translate a backend failure into an HTTP error."""
+    return HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+async def _ndjson(chunks: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
+    """Pass Ollama's chunks through as newline-delimited JSON."""
+    try:
+        async for chunk in chunks:
+            yield json.dumps(chunk) + "\n"
+    except OllamaError as exc:  # the 200 status is already sent
+        yield json.dumps({"error": str(exc)}) + "\n"
+
+
+async def _openai_sse(chunks: AsyncIterator[dict[str, Any]], model: str) -> AsyncIterator[str]:
+    """Convert Ollama chat chunks to OpenAI ``chat.completion.chunk`` events."""
+    base = {
+        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+    }
+    try:
+        async for chunk in chunks:
+            text = chunk.get("message", {}).get("content", "")
+            choice = {
+                "index": 0,
+                "delta": {"role": "assistant", "content": text} if text else {},
+                "finish_reason": chunk.get("done_reason", "stop") if chunk.get("done") else None,
+            }
+            yield f"data: {json.dumps({**base, 'choices': [choice]})}\n\n"
+    except OllamaError as exc:
+        yield f"data: {json.dumps({'error': {'message': str(exc)}})}\n\n"
+        return
+    yield "data: [DONE]\n\n"
 
 
 # =========================================================================
@@ -173,7 +204,7 @@ async def root() -> dict[str, str]:
 async def health() -> HealthResponse:
     """Check health of backing services."""
     ollama_ok = await ollama.health()
-    chroma_ok = vector_store.available
+    chroma_ok = await vector_store.available()
 
     services = [
         ServiceStatus(name="ollama", status="ok" if ollama_ok else "unavailable"),
@@ -190,8 +221,8 @@ async def info() -> InfoResponse:
     try:
         models = await ollama.list_models()
         models_loaded = [m.get("name", "") for m in models]
-    except Exception:
-        pass
+    except OllamaError as exc:
+        logger.debug("Model list unavailable: %s", exc)
 
     mem = psutil.virtual_memory()
     return InfoResponse(
@@ -224,97 +255,105 @@ async def version() -> VersionResponse:
 async def generate(body: GenerateRequest) -> GenerateResponse | StreamingResponse:
     """Generate text from a prompt via Ollama."""
     start = time.perf_counter()
+    model = body.model or settings.default_model
     try:
         if body.stream:
             chunks = await ollama.generate(
                 body.prompt,
-                model=body.model,
+                model=model,
                 max_tokens=body.max_tokens,
                 temperature=body.temperature,
                 stream=True,
             )
-
-            async def _stream() -> AsyncIterator[str]:
-                import json as _json
-
-                async for chunk in chunks:  # type: ignore[union-attr]
-                    yield _json.dumps(chunk) + "\n"
-
-            return StreamingResponse(_stream(), media_type="application/x-ndjson")
+            return StreamingResponse(_ndjson(chunks), media_type="application/x-ndjson")
 
         result = await ollama.generate(
             body.prompt,
-            model=body.model,
+            model=model,
             max_tokens=body.max_tokens,
             temperature=body.temperature,
         )
         latency = (time.perf_counter() - start) * 1000
         return GenerateResponse(
             text=result.get("response", ""),
-            model=body.model,
+            model=model,
             tokens_used=result.get("eval_count", 0),
             latency_ms=round(latency, 2),
         )
     except OllamaError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise _http_error(exc) from exc
 
 
 # =========================================================================
 # Inference — Chat
 # =========================================================================
 
+async def _chat(body: ChatRequest, model: str) -> ChatResponse:
+    """Run a non-streaming chat completion."""
+    start = time.perf_counter()
+    result = await ollama.chat(
+        [m.model_dump() for m in body.messages],
+        model=model,
+        max_tokens=body.max_tokens,
+        temperature=body.temperature,
+    )
+    msg = result.get("message", {})
+    prompt_tokens = result.get("prompt_eval_count", 0)
+    completion_tokens = result.get("eval_count", 0)
+    return ChatResponse(
+        id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        model=model,
+        choices=[
+            ChatChoice(
+                message=ChatReply(
+                    role=msg.get("role", "assistant"), content=msg.get("content", "")
+                ),
+                finish_reason=result.get("done_reason") or "stop",
+            )
+        ],
+        usage=ChatUsage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+        ),
+        latency_ms=round((time.perf_counter() - start) * 1000, 2),
+    )
+
+
+async def _chat_stream(body: ChatRequest, model: str) -> AsyncIterator[dict[str, Any]]:
+    return await ollama.chat(
+        [m.model_dump() for m in body.messages],
+        model=model,
+        max_tokens=body.max_tokens,
+        temperature=body.temperature,
+        stream=True,
+    )
+
+
 @app.post("/v1/chat", response_model=ChatResponse, tags=["Inference"])
 async def chat(body: ChatRequest) -> ChatResponse | StreamingResponse:
-    """OpenAI-compatible chat completion."""
-    start = time.perf_counter()
-    messages = [m.model_dump() for m in body.messages]
-
+    """Chat completion. With ``stream`` it sends Ollama's chunks as NDJSON."""
+    model = body.model or settings.default_model
     try:
         if body.stream:
-            chunks = await ollama.chat(
-                messages, model=body.model,
-                max_tokens=body.max_tokens,
-                temperature=body.temperature,
-                stream=True,
-            )
-
-            async def _stream() -> AsyncIterator[str]:
-                import json as _json
-
-                async for chunk in chunks:  # type: ignore[union-attr]
-                    yield _json.dumps(chunk) + "\n"
-
-            return StreamingResponse(_stream(), media_type="application/x-ndjson")
-
-        result = await ollama.chat(
-            messages, model=body.model,
-            max_tokens=body.max_tokens,
-            temperature=body.temperature,
-        )
-        latency = (time.perf_counter() - start) * 1000
-        msg = result.get("message", {})
-
-        return ChatResponse(
-            id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
-            model=body.model,
-            choices=[
-                ChatChoice(
-                    index=0,
-                    message=ChatMessage(
-                        role=msg.get("role", "assistant"),
-                        content=msg.get("content", ""),
-                    ),
-                )
-            ],
-            usage=ChatUsage(
-                prompt_tokens=result.get("prompt_eval_count", 0),
-                completion_tokens=result.get("eval_count", 0),
-                total_tokens=result.get("prompt_eval_count", 0) + result.get("eval_count", 0),
-            ),
-            latency_ms=round(latency, 2),
-        )
+            chunks = await _chat_stream(body, model)
+            return StreamingResponse(_ndjson(chunks), media_type="application/x-ndjson")
+        return await _chat(body, model)
     except OllamaError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise _http_error(exc) from exc
+
+
+@app.post("/v1/chat/completions", response_model=ChatResponse, tags=["Inference"])
+async def chat_completions(body: ChatRequest) -> ChatResponse | StreamingResponse:
+    """Chat completion for OpenAI clients. With ``stream`` it sends OpenAI-style SSE."""
+    model = body.model or settings.default_model
+    try:
+        if body.stream:
+            chunks = await _chat_stream(body, model)
+            return StreamingResponse(_openai_sse(chunks, model), media_type="text/event-stream")
+        return await _chat(body, model)
+    except OllamaError as exc:
+        raise _http_error(exc) from exc
 
 
 # =========================================================================
@@ -324,21 +363,22 @@ async def chat(body: ChatRequest) -> ChatResponse | StreamingResponse:
 @app.post("/v1/embeddings", response_model=EmbeddingResponse, tags=["Inference"])
 async def embeddings(body: EmbeddingRequest) -> EmbeddingResponse:
     """Generate embeddings for text input."""
+    model = body.model or settings.embedding_model
     try:
-        result = await ollama.embeddings(body.input, model=body.model)
+        result = await ollama.embeddings(body.input, model=model)
         embs = result.get("embeddings", [])
-        dims = len(embs[0]) if embs else 0
-
-        # If single string input, return flat embedding
-        if isinstance(body.input, str):
-            return EmbeddingResponse(
-                embedding=embs[0] if embs else [],
-                model=body.model,
-                dimensions=dims,
-            )
-        return EmbeddingResponse(embedding=embs, model=body.model, dimensions=dims)
+        tokens = result.get("prompt_eval_count", 0)
+        first = embs[0] if embs else []
+        return EmbeddingResponse(
+            data=[EmbeddingItem(index=i, embedding=e) for i, e in enumerate(embs)],
+            usage={"prompt_tokens": tokens, "total_tokens": tokens},
+            # Shorthand: a flat vector for a single string, otherwise one per input
+            embedding=first if isinstance(body.input, str) else embs,
+            model=model,
+            dimensions=len(first),
+        )
     except OllamaError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise _http_error(exc) from exc
 
 
 # =========================================================================
@@ -356,7 +396,7 @@ async def rag_ingest(body: RAGIngestRequest) -> RAGIngestResponse:
         )
         return RAGIngestResponse(inserted=count, collection=body.collection)
     except (VectorStoreError, OllamaError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise _http_error(exc) from exc
 
 
 @app.post("/v1/rag/query", response_model=RAGQueryResponse, tags=["RAG"])
@@ -381,7 +421,7 @@ async def rag_query(body: RAGQueryRequest) -> RAGQueryResponse:
             f"Answer:"
         )
 
-        result = await ollama.generate(rag_prompt, model=settings.default_model)
+        result = await ollama.generate(rag_prompt)
         latency = (time.perf_counter() - start) * 1000
 
         sources = [
@@ -395,26 +435,26 @@ async def rag_query(body: RAGQueryRequest) -> RAGQueryResponse:
             latency_ms=round(latency, 2),
         )
     except (VectorStoreError, OllamaError) as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise _http_error(exc) from exc
 
 
 @app.get("/v1/rag/collections", response_model=list[CollectionInfo], tags=["RAG"])
 async def rag_list_collections() -> list[CollectionInfo]:
     """List all vector-store collections."""
     try:
-        cols = vector_store.list_collections()
+        cols = await vector_store.list_collections()
         return [CollectionInfo(name=c["name"], count=c["count"]) for c in cols]
     except VectorStoreError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise _http_error(exc) from exc
 
 
 @app.delete("/v1/rag/collections/{name}", status_code=status.HTTP_204_NO_CONTENT, tags=["RAG"])
 async def rag_delete_collection(name: str) -> None:
     """Delete a vector-store collection by name."""
     try:
-        vector_store.delete_collection(name)
+        await vector_store.delete_collection(name)
     except VectorStoreError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise _http_error(exc) from exc
 
 
 # =========================================================================
@@ -430,13 +470,16 @@ async def list_models() -> list[ModelInfo]:
             ModelInfo(
                 name=m.get("name", ""),
                 size=_fmt_bytes(m.get("size", 0)),
+                size_bytes=m.get("size", 0),
                 modified_at=m.get("modified_at", ""),
                 digest=m.get("digest", "")[:12],
+                parameter_size=(m.get("details") or {}).get("parameter_size", ""),
+                quantization=(m.get("details") or {}).get("quantization_level", ""),
             )
             for m in models
         ]
     except OllamaError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise _http_error(exc) from exc
 
 
 @app.post("/v1/models/pull", response_model=ModelPullResponse, tags=["Models"])
@@ -446,7 +489,17 @@ async def pull_model(body: ModelPullRequest) -> ModelPullResponse:
         await ollama.pull_model(body.model)
         return ModelPullResponse(model=body.model, status="success")
     except OllamaError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+        raise _http_error(exc) from exc
+
+
+# Model names may contain slashes ("hf.co/user/model:tag"), hence ``:path``.
+@app.delete("/v1/models/{name:path}", status_code=status.HTTP_204_NO_CONTENT, tags=["Models"])
+async def delete_model(name: str) -> None:
+    """Delete a local model."""
+    try:
+        await ollama.delete_model(name)
+    except OllamaError as exc:
+        raise _http_error(exc) from exc
 
 
 # =========================================================================
@@ -464,10 +517,10 @@ async def get_stats() -> StatsResponse:
 # Helpers
 # =========================================================================
 
-def _fmt_bytes(n: int) -> str:
+def _fmt_bytes(n: float) -> str:
     """Format byte count into a human-readable string."""
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if abs(n) < 1024:
             return f"{n:.1f} {unit}"
-        n //= 1024  # type: ignore[assignment]
+        n /= 1024
     return f"{n:.1f} PB"

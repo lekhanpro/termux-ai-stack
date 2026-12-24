@@ -7,7 +7,6 @@ optimized for Termux on Android.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from functools import lru_cache
 
 from pydantic import Field
@@ -28,44 +27,63 @@ class Settings(BaseSettings):
     )
     ollama_max_retries: int = Field(
         default=3,
-        description="Max retry attempts for failed Ollama requests",
+        ge=1,
+        description="Max connection attempts for Ollama requests",
     )
 
     # ChromaDB
+    chromadb_url: str | None = Field(
+        default=None,
+        description=(
+            "URL of a running ChromaDB server, e.g. http://127.0.0.1:8100. "
+            "When unset, ChromaDB runs embedded in this process."
+        ),
+    )
     chromadb_path: str = Field(
-        default=os.path.expanduser("~/.termux-ai-stack/chromadb"),
-        description="Persistent storage path for ChromaDB",
+        default=os.path.expanduser("~/.termux-ai-stack/chromadb/data"),
+        description="Storage path for embedded ChromaDB (ignored when chromadb_url is set)",
     )
 
     # API server
-    api_host: str = Field(default="0.0.0.0", description="Bind host")
+    api_host: str = Field(
+        default="127.0.0.1",
+        description="Bind host. Use 0.0.0.0 to serve your network, together with api_key.",
+    )
     api_port: int = Field(default=8000, description="Bind port")
     api_key: str | None = Field(
         default=None,
-        description="Optional API key for authentication (X-API-Key header)",
+        description="Optional API key (X-API-Key header or Authorization: Bearer)",
+    )
+    cors_origins: str = Field(
+        default="",
+        description=(
+            "Comma-separated browser origins allowed to call the API, or * for any. "
+            "Pages served from localhost are always allowed."
+        ),
     )
 
     # Rate limiting
     rate_limit: int = Field(
         default=60,
+        ge=1,
         description="Max requests per minute per client IP",
     )
 
     # Logging
     log_level: str = Field(default="INFO", description="Python log level")
-    log_file: str = Field(
-        default=os.path.expanduser("~/.termux-ai-stack/api.log"),
-        description="Log file path",
-    )
 
     # Metadata
-    api_version: str = "0.1.0"
+    api_version: str = "1.0.0"
     app_name: str = "termux-ai-stack"
 
-    # Default model
+    # Models
     default_model: str = Field(
-        default="phi3",
-        description="Default model for inference if none specified",
+        default="phi3:mini",
+        description="Model used for inference when a request does not name one",
+    )
+    embedding_model: str = Field(
+        default="all-minilm",
+        description="Model used for embeddings and RAG when a request does not name one",
     )
 
     model_config = {

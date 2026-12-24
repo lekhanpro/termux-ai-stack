@@ -7,10 +7,10 @@ and a catch-all error handler.
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 import uuid
 from collections import defaultdict
-from typing import Callable
 
 from fastapi import Request, Response, status
 from fastapi.responses import JSONResponse
@@ -57,7 +57,9 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         latency_ms = (time.perf_counter() - start) * 1000.0
 
         request_id = getattr(request.state, "request_id", "-")
-        logger.info(
+        # Health checks arrive every few seconds and would fill the log
+        logger.log(
+            logging.DEBUG if request.url.path == "/health" else logging.INFO,
             "%s %s -> %s (%.1fms) [%s]",
             request.method,
             request.url.path,
@@ -66,8 +68,10 @@ class LoggingMiddleware(BaseHTTPMiddleware):
             request_id,
         )
 
-        # Record stats
-        endpoint = f"{request.method} {request.url.path}"
+        # Record stats under the route template ("/collections/{name}"), so
+        # the number of entries stays bounded.
+        route = getattr(request.scope.get("route"), "path", "(unmatched)")
+        endpoint = f"{request.method} {route}"
         stats.record_request(endpoint, latency_ms)
         if response.status_code >= 400:
             stats.record_error()
@@ -92,6 +96,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
         """Enforce rate limit per client IP."""
+        # The dashboard and the companion app poll this path all the time
+        if request.url.path == "/health":
+            return await call_next(request)
+
         client_ip = request.client.host if request.client else "unknown"
         now = time.time()
         window = 60.0  # 1 minute
@@ -130,15 +138,14 @@ class ErrorHandlerMiddleware(BaseHTTPMiddleware):
         """Wrap call_next in a try/except."""
         try:
             return await call_next(request)
-        except Exception as exc:
+        except Exception:
             request_id = getattr(request.state, "request_id", "")
-            logger.exception("Unhandled error [%s]: %s", request_id, exc)
-            stats.record_error()
+            logger.exception("Unhandled error [%s]", request_id)
             return JSONResponse(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 content={
                     "error": "internal_server_error",
-                    "detail": str(exc),
+                    "detail": "Unexpected error. See the API log for details.",
                     "request_id": request_id,
                 },
             )
@@ -149,15 +156,16 @@ class ErrorHandlerMiddleware(BaseHTTPMiddleware):
 # ---------------------------------------------------------------------------
 
 class APIKeyMiddleware(BaseHTTPMiddleware):
-    """Reject requests without a valid ``X-API-Key`` header.
+    """Reject requests without a valid API key.
 
-    Skipped entirely when ``API_KEY`` is not set in config.
+    The key is read from ``X-API-Key`` or, for OpenAI clients, from
+    ``Authorization: Bearer``. Skipped when ``TERMUX_AI_API_KEY`` is not set.
     Docs endpoints (``/docs``, ``/openapi.json``, ``/redoc``) and
     the health/root endpoints are always allowed through.
     """
 
     # Paths that never require authentication
-    _PUBLIC_PATHS: set[str] = {"/", "/health", "/version", "/docs", "/redoc", "/openapi.json"}
+    _PUBLIC_PATHS = frozenset({"/", "/health", "/version", "/docs", "/redoc", "/openapi.json"})
 
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
@@ -171,12 +179,15 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         provided = request.headers.get("X-API-Key", "")
-        if provided != settings.api_key:
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        if not provided and scheme.lower() == "bearer":
+            provided = token.strip()
+        if not secrets.compare_digest(provided.encode(), settings.api_key.encode()):
             return JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 content={
                     "error": "unauthorized",
-                    "detail": "Invalid or missing X-API-Key header.",
+                    "detail": "Invalid or missing API key (X-API-Key header).",
                     "request_id": getattr(request.state, "request_id", ""),
                 },
             )
