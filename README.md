@@ -76,7 +76,7 @@ The installer takes options, which also work with `curl … | bash -s -- <option
 | `--port <number>` | API port (default 8000) |
 | `--yes` | Do not ask for confirmation |
 
-Run the installer again to update. `termux-ai-stack uninstall` removes everything; `--keep-models` and `--keep-config` keep those parts.
+Run the installer again to update; it keeps your settings. `termux-ai-stack uninstall` removes everything; `--keep-models` and `--keep-config` keep those parts.
 
 ### Option 3: Android Companion App
 

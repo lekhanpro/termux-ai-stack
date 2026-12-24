@@ -99,6 +99,7 @@ alias ai-status="termux-ai-stack status"
 alias ai-dash="ai-dashboard"
 ai-chat() {
     curl -s "http://127.0.0.1:\$(termux-ai-stack config get apiPort)/v1/chat" \\
+        -H "X-API-Key: \$(termux-ai-stack config get apiKey)" \\
         -H 'Content-Type: application/json' -d "\$1"
 }
 

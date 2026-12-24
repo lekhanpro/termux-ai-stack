@@ -41,7 +41,8 @@ Options:
   --minimal         Install only Ollama and the CLI (no ChromaDB, no API server)
   --skip-ollama     Do not install Ollama or download models
   --skip-chromadb   Install the API server without ChromaDB (no RAG)
-  --model <name>    Default Ollama model (default: chosen by RAM)
+  --model <name>    Default Ollama model (default: the one already set,
+                    otherwise chosen by RAM)
   --port  <num>     API server port (default: 8000)
   --yes, -y         Skip confirmation prompts
   --uninstall       Remove termux-ai-stack
@@ -178,6 +179,15 @@ prepare_update() {
     fi
 }
 
+# The default model of an earlier installation, so that an update keeps it.
+# Version 1.0 saved a default model that nobody had chosen.
+saved_model() {
+    local file="${INSTALL_DIR}/config.json"
+    grep -q '"defaultModel"' "$file" 2>/dev/null || return 1
+    ! grep -q '"autoStart"' "$file" || return 1
+    node "${APP_DIR}/src/cli.js" config get model.default 2>>"$LOG_FILE"
+}
+
 save_settings() {
     local cli="${APP_DIR}/src/cli.js"
     node "$cli" config set model.default "$MODEL" >>"$LOG_FILE" 2>&1 || return 1
@@ -282,7 +292,6 @@ main() {
         fi
     fi
 
-    [[ -n "$MODEL" ]] || MODEL="$(default_model_for_ram "${TOTAL_RAM_MB:-0}")"
     local -a failed=()
     local ollama_part="Ollama or some of its models"
 
@@ -294,6 +303,7 @@ main() {
         error "The CLI could not be installed"
         exit 1
     fi
+    [[ -n "$MODEL" ]] || MODEL="$(saved_model || default_model_for_ram "${TOTAL_RAM_MB:-0}")"
     save_settings || { error "Could not save the settings"; exit 1; }
 
     if (( MINIMAL )); then

@@ -9,6 +9,10 @@
 # Usage: source "$(dirname "$0")/utils/checks.sh"
 # =============================================================================
 
+# Every check takes its limits as optional arguments; the installer uses the
+# defaults. ShellCheck before 0.10 reports that.
+# shellcheck disable=SC2120
+
 [[ -n "${_CHECKS_SH_LOADED:-}" ]] && return 0
 _CHECKS_SH_LOADED=1
 
