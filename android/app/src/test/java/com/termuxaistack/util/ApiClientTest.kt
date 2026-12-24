@@ -71,6 +71,13 @@ class ApiClientTest {
     }
 
     @Test
+    fun `an API key that cannot be sent is an error, not a crash`() = runBlocking {
+        val result = ApiClient(server.url("/"), apiKey = "clé").getHealth()
+        assertTrue((result as ApiResult.Error).message.contains("Settings"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
     fun `shows the reason the server gives`() = runBlocking {
         respond("""{"detail":"model 'x' not found"}""", code = 404)
         assertEquals(ApiResult.Error("model 'x' not found"), client.deleteModel("x"))

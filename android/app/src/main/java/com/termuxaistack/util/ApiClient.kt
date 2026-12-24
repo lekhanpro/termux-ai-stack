@@ -53,21 +53,21 @@ class ApiClient(
     }
 
     suspend fun getHealth(): ApiResult<HealthResponse> =
-        call(request("health")) { decode<HealthResponse>(it) }
+        call("health") { decode<HealthResponse>(it) }
 
     suspend fun getModels(): ApiResult<List<ModelInfo>> =
-        call(request("v1/models")) { decode<Array<ModelInfo>>(it).toList() }
+        call("v1/models") { decode<Array<ModelInfo>>(it).toList() }
 
     /** Returns when the download is complete, which can take many minutes. */
     suspend fun pullModel(modelName: String): ApiResult<Unit> {
         val body = gson.toJson(ModelPullRequest(modelName)).toRequestBody(JSON)
-        return call(request("v1/models/pull") { post(body) }, downloadClient) { }
+        return call("v1/models/pull", { post(body) }, downloadClient) { }
     }
 
     suspend fun deleteModel(modelName: String): ApiResult<Unit> =
-        call(request("v1/models/$modelName") { delete() }) { }
+        call("v1/models/$modelName", { delete() }) { }
 
-    private fun request(path: String, build: Request.Builder.() -> Unit = {}): Request {
+    private fun request(path: String, build: Request.Builder.() -> Unit): Request {
         val url = baseUrl.newBuilder().addPathSegments(path).build()
         return Request.Builder()
             .url(url)
@@ -77,10 +77,17 @@ class ApiClient(
     }
 
     private suspend fun <T> call(
-        request: Request,
+        path: String,
+        build: Request.Builder.() -> Unit = {},
         client: OkHttpClient = Companion.client,
         parse: (String) -> T,
     ): ApiResult<T> = withContext(Dispatchers.IO) {
+        val request = try {
+            request(path, build)
+        } catch (e: IllegalArgumentException) {
+            // OkHttp accepts only ASCII in a header
+            return@withContext ApiResult.Error(BAD_KEY)
+        }
         try {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
@@ -103,12 +110,13 @@ class ApiClient(
         gson.fromJson(json, T::class.java) ?: error("Empty response")
 
     private fun errorMessage(code: Int, body: String): String {
-        if (code == 401) return "The API key is missing or wrong. Check it in Settings."
+        if (code == 401) return BAD_KEY
         val detail = runCatching { gson.fromJson(body, ErrorResponse::class.java)?.detail }.getOrNull()
         return detail ?: "Server returned $code"
     }
 
     private companion object {
+        const val BAD_KEY = "The API key is missing or wrong. Check it in Settings."
         val JSON = "application/json".toMediaType()
         val gson = Gson()
 

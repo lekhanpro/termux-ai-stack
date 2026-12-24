@@ -158,7 +158,8 @@ fun ModelsScreen() {
                     color = TextPrimary,
                 )
             }
-            items(installedModels, key = { it.name }) { model ->
+            // Keys are unique in the whole list, and a model can be in both sections
+            items(installedModels, key = { "installed ${it.name}" }) { model ->
                 InstalledModelCard(
                     model = model,
                     onDelete = {
@@ -194,7 +195,7 @@ fun ModelsScreen() {
             )
         }
 
-        items(popularModels, key = { it.name }) { model ->
+        items(popularModels, key = { "available ${it.name}" }) { model ->
             val download = downloads[model.name]
 
             AvailableModelCard(
