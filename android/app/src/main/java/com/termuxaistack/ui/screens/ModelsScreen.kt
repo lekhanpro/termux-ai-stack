@@ -2,7 +2,6 @@ package com.termuxaistack.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,15 +13,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.termuxaistack.ui.theme.*
 import com.termuxaistack.util.ApiClient
+import com.termuxaistack.util.ConnectionSettings
 import com.termuxaistack.util.DeviceInfo
+import com.termuxaistack.util.ModelDownloads
 import com.termuxaistack.util.ModelInfo
+import com.termuxaistack.util.isInstalled
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -35,48 +37,54 @@ data class AvailableModel(
     val color: androidx.compose.ui.graphics.Color,
 )
 
+// Names and download sizes from the Ollama library
 private val popularModels = listOf(
-    AvailableModel("tinyllama", "TinyLlama", "637 MB", "Q4_0", "Tiny but capable", ModelPurple),
-    AvailableModel("phi", "Phi-2", "1.7 GB", "Q4_0", "Microsoft's compact model", ModelBlue),
-    AvailableModel("gemma:2b", "Gemma 2B", "1.4 GB", "Q4_0", "Google's lightweight model", ModelOrange),
-    AvailableModel("llama3.2:1b", "Llama 3.2 1B", "1.3 GB", "Q4_K_M", "Meta's smallest Llama", ModelPink),
+    AvailableModel("tinyllama", "TinyLlama", "638 MB", "Q4_0", "Tiny but capable", ModelPurple),
     AvailableModel("qwen2.5:1.5b", "Qwen 2.5 1.5B", "986 MB", "Q4_K_M", "Alibaba's efficient model", CyanAccent),
     AvailableModel("deepseek-r1:1.5b", "DeepSeek R1 1.5B", "1.1 GB", "Q4_K_M", "Reasoning-focused model", TerminalGreen),
-    AvailableModel("mistral", "Mistral 7B", "4.1 GB", "Q4_0", "Best for 8GB+ RAM", ModelPurple),
-    AvailableModel("codellama:7b", "Code Llama 7B", "3.8 GB", "Q4_0", "Code generation specialist", ModelBlue),
+    AvailableModel("llama3.2:1b", "Llama 3.2 1B", "1.3 GB", "Q8_0", "Meta's smallest Llama", ModelPink),
+    AvailableModel("gemma2:2b", "Gemma 2 2B", "1.6 GB", "Q4_0", "Google's lightweight model", ModelOrange),
+    AvailableModel("phi3:mini", "Phi-3 Mini", "2.2 GB", "Q4_0", "Microsoft's compact model, 6 GB+ RAM", ModelBlue),
+    AvailableModel("mistral:7b", "Mistral 7B", "4.4 GB", "Q4_K_M", "Best for 8 GB+ RAM", ModelPurple),
+    AvailableModel("codellama:7b", "Code Llama 7B", "3.8 GB", "Q4_0", "Code generation, 8 GB+ RAM", ModelBlue),
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelsScreen() {
     val scope = rememberCoroutineScope()
-    val apiClient = remember { ApiClient() }
+    val context = LocalContext.current
+    val apiClient = remember { ApiClient(ConnectionSettings.load(context)) }
 
     var installedModels by remember { mutableStateOf<List<ModelInfo>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var pullingModel by remember { mutableStateOf<String?>(null) }
-    var totalStorageUsed by remember { mutableStateOf(0L) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    val downloads = ModelDownloads.states
 
-    // Fetch installed models
-    LaunchedEffect(Unit) {
-        while (true) {
-            when (val result = apiClient.getModels()) {
-                is ApiClient.ApiResult.Success -> {
-                    installedModels = result.data.models
-                    totalStorageUsed = result.data.models.sumOf { it.size }
-                    errorMessage = null
-                }
-                is ApiClient.ApiResult.Error -> {
-                    errorMessage = result.message
-                }
+    suspend fun refresh() {
+        when (val result = apiClient.getModels()) {
+            is ApiClient.ApiResult.Success -> {
+                installedModels = result.data
+                errorMessage = null
             }
-            isLoading = false
+            is ApiClient.ApiResult.Error -> {
+                installedModels = emptyList()
+                errorMessage = result.message
+            }
+        }
+        isLoading = false
+    }
+
+    // Also when a download ends, to show its model at once
+    val runningDownloads = downloads.values.count { it == ModelDownloads.State.Running }
+    LaunchedEffect(runningDownloads) {
+        while (true) {
+            refresh()
             delay(10000)
         }
     }
 
-    val installedNames = installedModels.map { it.name.split(":").first() }.toSet()
+    val installedNames = installedModels.map { it.name }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -101,7 +109,14 @@ fun ModelsScreen() {
         // Storage indicator
         item {
             Spacer(modifier = Modifier.height(4.dp))
-            StorageUsageCard(totalStorageUsed)
+            StorageUsageCard(
+                when {
+                    isLoading -> "Checking..."
+                    errorMessage != null -> "Unknown"
+                    installedModels.isEmpty() -> "No models installed"
+                    else -> DeviceInfo.formatBytes(installedModels.sumOf { it.sizeBytes })
+                }
+            )
         }
 
         // Connection status
@@ -117,13 +132,13 @@ fun ModelsScreen() {
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                "Cannot reach API server",
+                                "Cannot load the models",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = StatusWarning,
                             )
                             Text(
-                                "Start the stack in Termux first",
+                                "$errorMessage\nIn Termux, run: termux-ai-stack start",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
@@ -148,10 +163,18 @@ fun ModelsScreen() {
                     model = model,
                     onDelete = {
                         scope.launch {
-                            apiClient.deleteModel(model.name)
+                            val result = apiClient.deleteModel(model.name)
+                            deleteError = (result as? ApiClient.ApiResult.Error)?.message
+                            refresh()
                         }
                     },
                 )
+            }
+        }
+
+        deleteError?.let { message ->
+            item {
+                Text(message, style = MaterialTheme.typography.bodySmall, color = ErrorRed)
             }
         }
 
@@ -172,21 +195,15 @@ fun ModelsScreen() {
         }
 
         items(popularModels, key = { it.name }) { model ->
-            val isInstalled = installedNames.contains(model.name.split(":").first())
-            val isPulling = pullingModel == model.name
+            val download = downloads[model.name]
 
             AvailableModelCard(
                 model = model,
-                isInstalled = isInstalled,
-                isPulling = isPulling,
-                onPull = {
-                    scope.launch {
-                        pullingModel = model.name
-                        apiClient.pullModel(model.name)
-                        delay(2000)
-                        pullingModel = null
-                    }
-                },
+                isInstalled = isInstalled(model.name, installedNames),
+                isPulling = download == ModelDownloads.State.Running,
+                error = (download as? ModelDownloads.State.Failed)?.message,
+                canPull = !isLoading && errorMessage == null,
+                onPull = { ModelDownloads.start(apiClient, model.name) },
             )
         }
 
@@ -195,7 +212,7 @@ fun ModelsScreen() {
 }
 
 @Composable
-private fun StorageUsageCard(totalUsed: Long) {
+private fun StorageUsageCard(usage: String) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -223,7 +240,7 @@ private fun StorageUsageCard(totalUsed: Long) {
                     color = TextPrimary,
                 )
                 Text(
-                    text = if (totalUsed > 0) DeviceInfo.formatBytes(totalUsed) else "No models installed",
+                    text = usage,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     color = CyanAccent,
@@ -270,7 +287,7 @@ private fun InstalledModelCard(
                     )
                     Row {
                         Text(
-                            text = DeviceInfo.formatBytes(model.size),
+                            text = DeviceInfo.formatBytes(model.sizeBytes),
                             style = MaterialTheme.typography.labelSmall,
                             color = TextTertiary,
                         )
@@ -296,7 +313,7 @@ private fun InstalledModelCard(
                 IconButton(onClick = { showDeleteConfirm = !showDeleteConfirm }) {
                     Icon(
                         Icons.Filled.DeleteOutline,
-                        contentDescription = "Delete",
+                        contentDescription = "Delete ${model.name}",
                         tint = TextTertiary,
                     )
                 }
@@ -342,6 +359,8 @@ private fun AvailableModelCard(
     model: AvailableModel,
     isInstalled: Boolean,
     isPulling: Boolean,
+    error: String?,
+    canPull: Boolean,
     onPull: () -> Unit,
 ) {
     Card(
@@ -395,6 +414,10 @@ private fun AvailableModelCard(
                     Spacer(Modifier.width(6.dp))
                     ModelTag(text = model.quantization)
                 }
+                if (error != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(text = error, style = MaterialTheme.typography.bodySmall, color = ErrorRed)
+                }
             }
 
             Spacer(Modifier.width(8.dp))
@@ -415,6 +438,7 @@ private fun AvailableModelCard(
             } else {
                 FilledTonalButton(
                     onClick = onPull,
+                    enabled = canPull,
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = model.color.copy(alpha = 0.15f),

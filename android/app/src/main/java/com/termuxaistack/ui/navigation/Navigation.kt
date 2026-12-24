@@ -1,5 +1,6 @@
 package com.termuxaistack.ui.navigation
 
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -40,7 +41,6 @@ sealed class Screen(
 
 val bottomNavItems = listOf(Screen.Home, Screen.Models, Screen.Settings)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavigation() {
     val navController = rememberNavController()
@@ -100,7 +100,8 @@ fun AppNavigation() {
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
-            modifier = Modifier.padding(innerPadding),
+            // Consumed, so that the Scaffold of the setup screen does not add them again
+            modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding),
         ) {
             composable(Screen.Home.route) {
                 HomeScreen(

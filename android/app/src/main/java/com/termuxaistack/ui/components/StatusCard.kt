@@ -30,10 +30,16 @@ fun StatusCard(
     serviceName: String,
     status: ServiceStatus,
     icon: ImageVector,
+    modifier: Modifier = Modifier,
     subtitle: String = "",
+    statusText: String = when (status) {
+        ServiceStatus.RUNNING -> "Running"
+        ServiceStatus.STOPPED -> "Stopped"
+        ServiceStatus.CHECKING -> "Checking..."
+        ServiceStatus.UNKNOWN -> "Unknown"
+    },
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val statusColor by animateColorAsState(
         targetValue = when (status) {
@@ -45,13 +51,6 @@ fun StatusCard(
         animationSpec = tween(500),
         label = "statusColor"
     )
-
-    val statusText = when (status) {
-        ServiceStatus.RUNNING -> "Running"
-        ServiceStatus.STOPPED -> "Stopped"
-        ServiceStatus.CHECKING -> "Checking..."
-        ServiceStatus.UNKNOWN -> "Unknown"
-    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -78,7 +77,7 @@ fun StatusCard(
             ) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = serviceName,
+                    contentDescription = null,
                     tint = statusColor,
                     modifier = Modifier.size(24.dp)
                 )

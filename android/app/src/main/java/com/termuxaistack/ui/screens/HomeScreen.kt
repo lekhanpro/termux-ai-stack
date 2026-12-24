@@ -1,16 +1,12 @@
 package com.termuxaistack.ui.screens
 
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,10 +24,10 @@ import com.termuxaistack.ui.components.ServiceStatus
 import com.termuxaistack.ui.components.StatusCard
 import com.termuxaistack.ui.theme.*
 import com.termuxaistack.util.ApiClient
+import com.termuxaistack.util.ConnectionSettings
 import com.termuxaistack.util.DeviceInfo
 import com.termuxaistack.util.TermuxHelper
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -39,8 +35,8 @@ fun HomeScreen(
     onNavigateToModels: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val apiClient = remember { ApiClient() }
+    val connection = remember { ConnectionSettings.load(context) }
+    val apiClient = remember { ApiClient(connection) }
     val scrollState = rememberScrollState()
 
     var termuxInstalled by remember { mutableStateOf(TermuxHelper.isTermuxInstalled(context)) }
@@ -56,13 +52,14 @@ fun HomeScreen(
             termuxInstalled = TermuxHelper.isTermuxInstalled(context)
             when (val result = apiClient.getHealth()) {
                 is ApiClient.ApiResult.Success -> {
-                    ollamaStatus = if (result.data.ollama == "running") ServiceStatus.RUNNING else ServiceStatus.STOPPED
-                    chromaStatus = if (result.data.chromadb == "running") ServiceStatus.RUNNING else ServiceStatus.STOPPED
+                    ollamaStatus = if (result.data.isRunning("ollama")) ServiceStatus.RUNNING else ServiceStatus.STOPPED
+                    chromaStatus = if (result.data.isRunning("chromadb")) ServiceStatus.RUNNING else ServiceStatus.STOPPED
                     apiStatus = ServiceStatus.RUNNING
                 }
                 is ApiClient.ApiResult.Error -> {
-                    ollamaStatus = ServiceStatus.STOPPED
-                    chromaStatus = ServiceStatus.STOPPED
+                    // Only the API server can tell
+                    ollamaStatus = ServiceStatus.UNKNOWN
+                    chromaStatus = ServiceStatus.UNKNOWN
                     apiStatus = ServiceStatus.STOPPED
                 }
             }
@@ -89,11 +86,10 @@ fun HomeScreen(
             apiRunning = apiStatus == ServiceStatus.RUNNING,
             onSetup = onNavigateToSetup,
             onOpenTerminal = {
-                val cmd = TermuxHelper.getInstallCommand()
-                TermuxHelper.launchTermuxWithCommand(context, cmd)
+                TermuxHelper.launchTermux(context)
             },
-            onViewDashboard = {
-                TermuxHelper.openInBrowser(context, "http://localhost:8000/docs")
+            onViewDocs = {
+                TermuxHelper.openInBrowser(context, connection.docsUrl)
             },
         )
 
@@ -110,8 +106,8 @@ fun HomeScreen(
         StatusCard(
             serviceName = "Termux",
             status = if (termuxInstalled) ServiceStatus.RUNNING else ServiceStatus.STOPPED,
+            statusText = if (termuxInstalled) "Installed" else "Not installed",
             icon = Icons.Filled.Terminal,
-            subtitle = if (termuxInstalled) "Installed" else "Not installed",
             actionLabel = if (!termuxInstalled) "Install" else null,
             onAction = if (!termuxInstalled) {{ TermuxHelper.openTermuxInstallPage(context) }} else null,
         )
@@ -139,11 +135,19 @@ fun HomeScreen(
             serviceName = "API Server",
             status = apiStatus,
             icon = Icons.Filled.Api,
-            subtitle = "FastAPI :8000",
-            actionLabel = if (apiStatus == ServiceStatus.RUNNING) "Docs" else null,
-            onAction = if (apiStatus == ServiceStatus.RUNNING) {{
-                TermuxHelper.openInBrowser(context, "http://localhost:8000/docs")
-            }} else null,
+            subtitle = "FastAPI :${connection.port}",
+            actionLabel = when {
+                apiStatus == ServiceStatus.RUNNING -> "Docs"
+                apiStatus == ServiceStatus.STOPPED && termuxInstalled -> "Start"
+                else -> null
+            },
+            onAction = {
+                if (apiStatus == ServiceStatus.RUNNING) {
+                    TermuxHelper.openInBrowser(context, connection.docsUrl)
+                } else {
+                    TermuxHelper.copyCommandAndLaunch(context, "termux-ai-stack start")
+                }
+            },
         )
 
         Spacer(modifier = Modifier.height(28.dp))
@@ -164,17 +168,6 @@ fun HomeScreen(
 
 @Composable
 private fun HeroHeader() {
-    val infiniteTransition = rememberInfiniteTransition(label = "hero")
-    val shimmerOffset by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(3000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "shimmer"
-    )
-
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -244,7 +237,7 @@ private fun QuickActionsSection(
     apiRunning: Boolean,
     onSetup: () -> Unit,
     onOpenTerminal: () -> Unit,
-    onViewDashboard: () -> Unit,
+    onViewDocs: () -> Unit,
 ) {
     // One-Tap Setup — big prominent button
     Button(
@@ -302,7 +295,7 @@ private fun QuickActionsSection(
         }
 
         OutlinedButton(
-            onClick = onViewDashboard,
+            onClick = onViewDocs,
             modifier = Modifier
                 .weight(1f)
                 .height(48.dp),
@@ -312,12 +305,12 @@ private fun QuickActionsSection(
             enabled = apiRunning,
         ) {
             Icon(
-                imageVector = Icons.Filled.Dashboard,
+                imageVector = Icons.Filled.Description,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Dashboard", fontSize = 13.sp)
+            Text("API Docs", fontSize = 13.sp)
         }
     }
 }
