@@ -1,14 +1,12 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# shellcheck shell=bash
+#!/usr/bin/env bash
 # =============================================================================
-# termux-ai-stack — TUI Dashboard Installer Module
+# termux-ai-stack — CLI & Dashboard Installer Module
 # =============================================================================
-# Installs Node.js dependencies for the terminal-based dashboard, sets up
-# the launch command, and creates shell aliases for quick access.
+# Installs the Node.js dependencies of the CLI (which contains the dashboard)
+# and makes the `termux-ai-stack` and `ai-dashboard` commands available.
 #
 # Globals expected:
-#   INSTALL_DIR   — base install path (~/.termux-ai-stack)
-#   LOG_FILE      — path to the install log
+#   INSTALL_DIR, INSTALLER_DIR, LOG_FILE
 #
 # Usage:
 #   source modules/setup-dashboard.sh
@@ -18,297 +16,114 @@
 [[ -n "${_SETUP_DASHBOARD_LOADED:-}" ]] && return 0
 _SETUP_DASHBOARD_LOADED=1
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-DASHBOARD_DIR="${INSTALL_DIR:-$HOME/.termux-ai-stack}/dashboard"
-DASHBOARD_SERVICE="${INSTALL_DIR:-$HOME/.termux-ai-stack}/services/dashboard"
+NODE_MIN_MAJOR=22
 
-# ---------------------------------------------------------------------------
-# Check for Node.js
-# ---------------------------------------------------------------------------
 _check_node() {
-    if ! command -v node &>/dev/null; then
-        error "Node.js is not installed"
-        info "Install with: ${CYAN}pkg install nodejs-lts${RESET}"
+    if ! command -v node &>/dev/null && is_termux; then
+        start_spinner "Installing Node.js…"
+        if pkg install -y nodejs-lts >>"$LOG_FILE" 2>&1 </dev/null; then
+            stop_spinner 0 "Node.js installed"
+        else
+            stop_spinner 1 "" "Failed to install Node.js"
+            return 1
+        fi
+    fi
+
+    local version
+    version=$(node --version 2>/dev/null) || {
+        error "Node.js ${NODE_MIN_MAJOR} or newer is required"
+        return 1
+    }
+    local major="${version#v}"
+    major="${major%%.*}"
+    if (( major < NODE_MIN_MAJOR )); then
+        error "Node.js ${version} found, ${NODE_MIN_MAJOR} or newer is required"
         return 1
     fi
-
-    local node_version
-    node_version=$(node --version 2>/dev/null)
-    local major
-    major=$(echo "$node_version" | sed 's/^v//' | cut -d. -f1)
-
-    if [[ "$major" -lt 16 ]]; then
-        error "Node.js ${node_version} detected — v16+ required"
-        return 1
-    fi
-
-    success "Node.js: ${BOLD}${node_version}${RESET}"
-    return 0
 }
 
-# ---------------------------------------------------------------------------
-# Scaffold the dashboard project
-# ---------------------------------------------------------------------------
-_scaffold_dashboard() {
-    if [[ -f "${DASHBOARD_DIR}/package.json" ]]; then
-        info "Dashboard package.json already exists — skipping scaffold"
-        return 0
-    fi
+_install_node_deps() {
+    local app_dir="${INSTALL_DIR}/app"
+    # Packages downloaded with npx come without the lockfile
+    local npm_command="install"
+    [[ -f "${app_dir}/package-lock.json" ]] && npm_command="ci"
 
-    mkdir -p "$DASHBOARD_DIR"
-
-    # package.json
-    cat > "${DASHBOARD_DIR}/package.json" << 'PKGEOF'
-{
-  "name": "termux-ai-stack-dashboard",
-  "version": "0.1.0",
-  "description": "Terminal dashboard for termux-ai-stack",
-  "private": true,
-  "type": "module",
-  "main": "index.js",
-  "scripts": {
-    "start": "node index.js",
-    "dev": "node --watch index.js"
-  },
-  "dependencies": {
-    "blessed": "^0.1.81",
-    "blessed-contrib": "^4.11.0",
-    "chalk": "^5.3.0"
-  }
-}
-PKGEOF
-
-    # Dashboard entry point
-    cat > "${DASHBOARD_DIR}/index.js" << 'JSEOF'
-#!/usr/bin/env node
-/**
- * termux-ai-stack — TUI Dashboard
- * ================================
- * A terminal-based dashboard for monitoring and interacting with the
- * local AI stack (Ollama, ChromaDB, FastAPI).
- */
-
-import blessed from 'blessed';
-import contrib from 'blessed-contrib';
-
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-const OLLAMA_URL  = process.env.OLLAMA_URL  || 'http://127.0.0.1:11434';
-const API_URL     = process.env.API_URL     || 'http://127.0.0.1:8000';
-const CHROMA_URL  = process.env.CHROMA_URL  || 'http://127.0.0.1:8100';
-
-// ---------------------------------------------------------------------------
-// Screen Setup
-// ---------------------------------------------------------------------------
-const screen = blessed.screen({
-  smartCSR: true,
-  title: 'termux-ai-stack dashboard',
-});
-
-const grid = new contrib.grid({ rows: 12, cols: 12, screen });
-
-// ---------------------------------------------------------------------------
-// Widgets
-// ---------------------------------------------------------------------------
-
-// Header
-const header = grid.set(0, 0, 1, 12, blessed.box, {
-  content: '{center}{bold}⚡ termux-ai-stack dashboard{/bold}{/center}',
-  tags: true,
-  style: { fg: 'cyan', bg: 'black' },
-});
-
-// Service status table
-const statusTable = grid.set(1, 0, 4, 6, contrib.table, {
-  keys: true,
-  label: ' Service Status ',
-  columnSpacing: 3,
-  columnWidth: [16, 12, 22],
-  style: {
-    header: { fg: 'cyan', bold: true },
-    cell:   { fg: 'white' },
-  },
-});
-
-// System info
-const sysInfo = grid.set(1, 6, 4, 6, contrib.log, {
-  label: ' System Info ',
-  tags: true,
-  style: { fg: 'green' },
-});
-
-// Log viewer
-const logViewer = grid.set(5, 0, 5, 12, contrib.log, {
-  label: ' Activity Log ',
-  tags: true,
-  style: { fg: 'white' },
-});
-
-// Quick commands
-const cmdBox = grid.set(10, 0, 2, 12, blessed.box, {
-  label: ' Commands ',
-  content: '  {bold}q{/bold} Quit  |  {bold}r{/bold} Refresh  |  {bold}s{/bold} Start All  |  {bold}x{/bold} Stop All  |  {bold}m{/bold} Models',
-  tags: true,
-  style: { fg: 'yellow' },
-});
-
-// ---------------------------------------------------------------------------
-// Health Checks
-// ---------------------------------------------------------------------------
-async function checkService(name, url) {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
-    const resp = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
-    return resp.ok ? '● Running' : '○ Error';
-  } catch {
-    return '○ Stopped';
-  }
-}
-
-async function refreshStatus() {
-  const checks = await Promise.all([
-    checkService('Ollama',   `${OLLAMA_URL}/api/version`),
-    checkService('API',      `${API_URL}/health`),
-    checkService('ChromaDB', `${CHROMA_URL}/api/v1/heartbeat`),
-  ]);
-
-  statusTable.setData({
-    headers: ['Service', 'Status', 'Endpoint'],
-    data: [
-      ['Ollama',   checks[0], OLLAMA_URL],
-      ['API',      checks[1], API_URL],
-      ['ChromaDB', checks[2], CHROMA_URL],
-    ],
-  });
-
-  screen.render();
-}
-
-// ---------------------------------------------------------------------------
-// System information
-// ---------------------------------------------------------------------------
-function logSystemInfo() {
-  sysInfo.log(`Platform:  ${process.platform}`);
-  sysInfo.log(`Arch:      ${process.arch}`);
-  sysInfo.log(`Node:      ${process.version}`);
-  sysInfo.log(`Memory:    ${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`);
-}
-
-// ---------------------------------------------------------------------------
-// Key Bindings
-// ---------------------------------------------------------------------------
-screen.key(['q', 'C-c'], () => process.exit(0));
-screen.key(['r'], () => {
-  logViewer.log('{cyan-fg}Refreshing…{/cyan-fg}');
-  refreshStatus();
-});
-
-// ---------------------------------------------------------------------------
-// Boot
-// ---------------------------------------------------------------------------
-logSystemInfo();
-logViewer.log('{green-fg}Dashboard started{/green-fg}');
-refreshStatus();
-
-// Auto-refresh every 15 seconds
-setInterval(refreshStatus, 15000);
-
-screen.render();
-JSEOF
-
-    success "Dashboard application scaffolded"
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# Install npm dependencies
-# ---------------------------------------------------------------------------
-_install_dashboard_deps() {
-    info "Installing dashboard dependencies…"
-    start_spinner "Running npm install…"
-
-    if (cd "$DASHBOARD_DIR" && npm install --production --no-optional \
-        >>"${LOG_FILE:-/dev/null}" 2>&1); then
-        stop_spinner 0 "Dashboard dependencies installed"
+    start_spinner "Installing CLI dependencies…"
+    if (cd "$app_dir" && npm "$npm_command" --omit=dev --no-audit --no-fund) \
+        >>"$LOG_FILE" 2>&1 </dev/null; then
+        stop_spinner 0 "CLI dependencies installed"
     else
-        stop_spinner 1 "npm install failed"
-        error "Check ${LOG_FILE} for details"
+        stop_spinner 1 "" "npm ${npm_command} failed"
         return 1
     fi
-
-    return 0
 }
 
-# ---------------------------------------------------------------------------
-# Create launch command & aliases
-# ---------------------------------------------------------------------------
-_create_dashboard_command() {
-    local bin_dir="${INSTALL_DIR:-$HOME/.termux-ai-stack}/bin"
+_create_commands() {
+    local bin_dir="${INSTALL_DIR}/bin"
+    local bash_path
+    bash_path="$(command -v bash)" # Termux has no /usr/bin/env
     mkdir -p "$bin_dir"
 
-    # Launch wrapper
-    cat > "${bin_dir}/ai-dashboard" << CMDEOF
-#!/usr/bin/env bash
-# Launch the termux-ai-stack TUI dashboard
-DASHBOARD_DIR="${DASHBOARD_DIR}"
-cd "\$DASHBOARD_DIR" && exec node index.js "\$@"
+    cat > "${bin_dir}/termux-ai-stack" << CMDEOF
+#!${bash_path}
+exec node "${INSTALL_DIR}/app/src/cli.js" "\$@"
 CMDEOF
-    chmod +x "${bin_dir}/ai-dashboard"
+    cat > "${bin_dir}/ai-dashboard" << CMDEOF
+#!${bash_path}
+exec node "${INSTALL_DIR}/app/src/cli.js" dashboard
+CMDEOF
+    chmod +x "${bin_dir}/termux-ai-stack" "${bin_dir}/ai-dashboard"
 
-    success "Dashboard command: ${BOLD}ai-dashboard${RESET}"
+    # $PREFIX/bin is on the PATH in every Termux session, so the commands work
+    # right away. Never replace a file that is not one of our links.
+    if is_termux && [[ -n "${PREFIX:-}" ]]; then
+        local name
+        for name in termux-ai-stack ai-dashboard; do
+            if [[ -L "${PREFIX}/bin/${name}" || ! -e "${PREFIX}/bin/${name}" ]]; then
+                ln -sf "${bin_dir}/${name}" "${PREFIX}/bin/${name}"
+            fi
+        done
+    fi
 }
 
-_setup_aliases() {
-    local bin_dir="${INSTALL_DIR:-$HOME/.termux-ai-stack}/bin"
-    local alias_file="${INSTALL_DIR:-$HOME/.termux-ai-stack}/aliases.sh"
+_setup_shell() {
+    local shell_file="${INSTALL_DIR}/aliases.sh"
 
-    cat > "$alias_file" << ALIASEOF
-# termux-ai-stack shell aliases
-# Source this file in your .bashrc / .zshrc:
-#   source "\$HOME/.termux-ai-stack/aliases.sh"
+    cat > "$shell_file" << ALIASEOF
+# termux-ai-stack shell integration, sourced from .bashrc / .zshrc
+export PATH="${INSTALL_DIR}/bin:\$PATH"
 
-export PATH="${bin_dir}:\$PATH"
-
-alias ai-start="${INSTALL_DIR:-$HOME/.termux-ai-stack}/services/start-all.sh"
-alias ai-stop="${INSTALL_DIR:-$HOME/.termux-ai-stack}/services/stop-all.sh"
-alias ai-status="${INSTALL_DIR:-$HOME/.termux-ai-stack}/services/status-all.sh"
+alias ai-start="termux-ai-stack start"
+alias ai-stop="termux-ai-stack stop"
+alias ai-status="termux-ai-stack status"
 alias ai-dash="ai-dashboard"
-alias ai-chat="curl -s http://127.0.0.1:8000/v1/chat -X POST -H 'Content-Type: application/json' -d"
+ai-chat() {
+    curl -s "http://127.0.0.1:\$(termux-ai-stack config get apiPort)/v1/chat" \\
+        -H 'Content-Type: application/json' -d "\$1"
+}
+
+# termux-ai-stack config set autostart true
+if grep -q '"autostart": true' "${INSTALL_DIR}/config.json" 2>/dev/null; then
+    (termux-ai-stack start >/dev/null 2>&1 &)
+fi
 ALIASEOF
 
-    # Attempt to append to shell RC files if not already present
-    local rc_files=("$HOME/.bashrc" "$HOME/.zshrc")
-    local source_line="source \"${alias_file}\""
+    # A new Termux installation has no .bashrc yet
+    is_termux && touch "$HOME/.bashrc"
 
-    for rc in "${rc_files[@]}"; do
-        if [[ -f "$rc" ]]; then
-            if ! grep -qF "termux-ai-stack" "$rc" 2>/dev/null; then
-                printf '\n# termux-ai-stack\n%s\n' "$source_line" >> "$rc"
-                debug "Aliases added to ${rc}"
-            fi
+    local rc
+    for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+        if [[ -f "$rc" ]] && ! grep -qF "$shell_file" "$rc"; then
+            printf '\n# termux-ai-stack\nsource "%s"\n' "$shell_file" >> "$rc"
+            debug "Shell integration added to ${rc}"
         fi
     done
-
-    success "Shell aliases configured"
 }
 
-# ---------------------------------------------------------------------------
-# Main entry point
-# ---------------------------------------------------------------------------
 setup_dashboard() {
-    info "Setting up TUI dashboard…"
-
-    _check_node          || return 1
-    _scaffold_dashboard  || return 1
-    _install_dashboard_deps || return 1
-    _create_dashboard_command
-    _setup_aliases
-
-    success "Dashboard setup complete — run ${BOLD}ai-dashboard${RESET} to launch"
-    return 0
+    _check_node        || return 1
+    _install_node_deps || return 1
+    _create_commands
+    _setup_shell
+    success "Commands installed: ${BOLD}termux-ai-stack${RESET}, ${BOLD}ai-dashboard${RESET}"
 }

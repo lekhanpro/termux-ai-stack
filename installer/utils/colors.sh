@@ -1,5 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# shellcheck shell=bash
+#!/usr/bin/env bash
 # =============================================================================
 # termux-ai-stack — Shared Color & Formatting Utilities
 # =============================================================================
@@ -16,23 +15,22 @@ _COLORS_SH_LOADED=1
 # ---------------------------------------------------------------------------
 # Color & Style Constants
 # ---------------------------------------------------------------------------
-# Only enable colors when stdout is a terminal (or when forced)
-if [[ -t 1 ]] || [[ "${FORCE_COLOR:-0}" == "1" ]]; then
+# Only enable colors when stderr, where all messages go, is a terminal
+# (or when forced)
+# shellcheck disable=SC2034  # used by the scripts that source this file
+if [[ -t 2 ]] || [[ "${FORCE_COLOR:-0}" == "1" ]]; then
     RED='\033[0;31m'
     GREEN='\033[0;32m'
     YELLOW='\033[1;33m'
     CYAN='\033[0;36m'
-    BLUE='\033[0;34m'
-    MAGENTA='\033[0;35m'
-    WHITE='\033[1;37m'
     GRAY='\033[0;90m'
     BOLD='\033[1m'
     DIM='\033[2m'
     UNDERLINE='\033[4m'
     RESET='\033[0m'
 else
-    RED='' GREEN='' YELLOW='' CYAN='' BLUE='' MAGENTA=''
-    WHITE='' GRAY='' BOLD='' DIM='' UNDERLINE='' RESET=''
+    RED='' GREEN='' YELLOW='' CYAN='' GRAY=''
+    BOLD='' DIM='' UNDERLINE='' RESET=''
 fi
 
 # ---------------------------------------------------------------------------
@@ -45,7 +43,7 @@ _log_to_file() {
     if [[ -n "${LOG_FILE:-}" ]]; then
         local plain
         # Strip ANSI escape codes for the log file
-        plain=$(printf '%s' "$*" | sed 's/\x1b\[[0-9;]*m//g')
+        plain=$(printf '%b' "$*" | sed 's/\x1b\[[0-9;]*m//g')
         printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$plain" >> "$LOG_FILE" 2>/dev/null
     fi
 }
@@ -91,6 +89,11 @@ step() {
 # Banner
 # ---------------------------------------------------------------------------
 banner() {
+    # The large one needs 68 columns; phones have fewer in portrait
+    if [[ -t 2 && $(tput cols 2>/dev/null || echo 80) -lt 68 ]]; then
+        printf "\n  ${CYAN}${BOLD}termux-ai-stack${RESET}\n  One-command AI dev environment\n" >&2
+        return
+    fi
     cat >&2 <<'BANNER'
 
     ╔══════════════════════════════════════════════════════════════╗
@@ -117,28 +120,6 @@ BANNER
 }
 
 # ---------------------------------------------------------------------------
-# Progress Bar
-# ---------------------------------------------------------------------------
-# progress_bar <current> <total> [width]
-# Example: progress_bar 3 10 40
-progress_bar() {
-    local current="$1" total="$2" width="${3:-40}"
-    local percent=$(( current * 100 / total ))
-    local filled=$(( current * width / total ))
-    local empty=$(( width - filled ))
-
-    local bar=""
-    bar+=$(printf '%0.s█' $(seq 1 "$filled") 2>/dev/null)
-    bar+=$(printf '%0.s░' $(seq 1 "$empty") 2>/dev/null)
-
-    printf "\r  ${CYAN}%s${RESET} ${BOLD}%3d%%${RESET}" "$bar" "$percent" >&2
-
-    if [[ "$current" -eq "$total" ]]; then
-        printf "\n" >&2
-    fi
-}
-
-# ---------------------------------------------------------------------------
 # Spinner — for long-running operations
 # ---------------------------------------------------------------------------
 # Usage:
@@ -152,6 +133,12 @@ start_spinner() {
     local message="${1:-Working...}"
     local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
 
+    # Without a terminal the frames would only fill a log file
+    if [[ ! -t 2 ]]; then
+        printf '…  %s\n' "$message" >&2
+        return 0
+    fi
+
     (
         local i=0
         while true; do
@@ -161,7 +148,6 @@ start_spinner() {
         done
     ) &
     _SPINNER_PID=$!
-    disown "$_SPINNER_PID" 2>/dev/null
 }
 
 stop_spinner() {
@@ -170,13 +156,13 @@ stop_spinner() {
     local fail_msg="${3:-Failed}"
 
     if [[ -n "$_SPINNER_PID" ]]; then
-        kill "$_SPINNER_PID" 2>/dev/null
-        wait "$_SPINNER_PID" 2>/dev/null
+        # `wait` reports the signal as a failure, which must not end a script
+        # that runs with `set -e`
+        kill "$_SPINNER_PID" 2>/dev/null || true
+        wait "$_SPINNER_PID" 2>/dev/null || true
         _SPINNER_PID=""
+        printf '\r\033[K' >&2
     fi
-
-    # Clear the spinner line
-    printf "\r%60s\r" "" >&2
 
     if [[ "$exit_code" -eq 0 ]]; then
         success "$success_msg"
@@ -197,8 +183,14 @@ hr() {
 # Confirm prompt — returns 0 for yes, 1 for no
 confirm() {
     local prompt="${1:-Continue?}"
+    local answer=""
+    # With `curl | bash`, stdin is the script itself, so ask the terminal
+    if ! { : < /dev/tty; } 2>/dev/null; then
+        error "Cannot ask for confirmation without a terminal. Run again with ${CYAN}--yes${RESET}"
+        return 1
+    fi
     printf "${YELLOW}?${RESET}  %s [y/N] " "$prompt" >&2
-    read -r answer
+    read -r answer < /dev/tty || true
     [[ "$answer" =~ ^[Yy]$ ]]
 }
 

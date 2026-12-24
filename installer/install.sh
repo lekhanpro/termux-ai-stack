@@ -1,5 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# shellcheck shell=bash
+#!/usr/bin/env bash
 # =============================================================================
 #
 #   termux-ai-stack — Main Installer
@@ -9,468 +8,316 @@
 #   Quick start:
 #     curl -sL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash
 #
-#   Flags:
-#     --minimal       Install only Ollama (skip ChromaDB, dashboard)
-#     --uninstall     Remove everything installed by this script
-#     --verbose       Show debug output
-#     --model <name>  Specify default Ollama model (default: phi3:mini)
-#     --port  <num>   API server port (default: 8000)
-#     --yes           Skip confirmation prompts
+#   Run with --help for the options. Running it again updates the installation.
+#
+#   Layout of ~/.termux-ai-stack:
+#     app/          this repository: CLI, dashboard, API server, installer
+#     venv/         Python packages of the API server and ChromaDB
+#     bin/          the termux-ai-stack and ai-dashboard commands
+#     config.json   settings (termux-ai-stack config)
+#     ollama/ chromadb/ logs/ pids/
 #
 # =============================================================================
 
 set -euo pipefail
 
-# ---------------------------------------------------------------------------
-# Resolve paths — works whether run from a local clone or piped via curl
-# ---------------------------------------------------------------------------
-# When piped from curl, $0 is "bash" and we need to download modules.
-# When run from a local clone, we source modules directly.
-
-SCRIPT_SOURCE="${BASH_SOURCE[0]:-$0}"
-if [[ "$SCRIPT_SOURCE" == "bash" ]] || [[ "$SCRIPT_SOURCE" == "/bin/bash" ]] || \
-   [[ "$SCRIPT_SOURCE" == "/usr/bin/bash" ]] || [[ ! -f "$SCRIPT_SOURCE" ]]; then
-    # Running from pipe — we'll clone the repo first
-    RUNNING_FROM_PIPE=1
-    INSTALLER_DIR=""
-else
-    RUNNING_FROM_PIPE=0
-    INSTALLER_DIR="$(cd "$(dirname "$SCRIPT_SOURCE")" && pwd)"
-fi
-
-# ---------------------------------------------------------------------------
-# Global Configuration
-# ---------------------------------------------------------------------------
 INSTALL_DIR="${HOME}/.termux-ai-stack"
-LOG_DIR="${INSTALL_DIR}"
-LOG_FILE="${LOG_DIR}/install.log"
+APP_DIR="${INSTALL_DIR}/app"
+LOG_FILE="${INSTALL_DIR}/install.log"
 REPO_URL="https://github.com/lekhanpro/termux-ai-stack.git"
 REPO_BRANCH="main"
-VERSION="0.1.0"
 
-# Defaults (overridden by flags)
-MINIMAL=0
-UNINSTALL=0
-VERBOSE=0
-AUTO_YES=0
-MODEL="phi3:mini"
-API_PORT=8000
-
-# Export for sub-modules
 export INSTALL_DIR LOG_FILE
+# service.sh and the CLI must use the same directory
+export STACK_DIR="$INSTALL_DIR"
 
-# ---------------------------------------------------------------------------
-# Parse command-line arguments
-# ---------------------------------------------------------------------------
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --minimal)    MINIMAL=1;       shift ;;
-        --uninstall)  UNINSTALL=1;     shift ;;
-        --verbose)    VERBOSE=1;       shift ;;
-        --yes|-y)     AUTO_YES=1;      shift ;;
-        --model)      MODEL="$2";      shift 2 ;;
-        --model=*)    MODEL="${1#*=}";  shift ;;
-        --port)       API_PORT="$2";   shift 2 ;;
-        --port=*)     API_PORT="${1#*=}"; shift ;;
-        --help|-h)
-            cat << 'HELPEOF'
+usage() {
+    cat << 'HELPEOF'
 termux-ai-stack installer
 
 Usage: install.sh [OPTIONS]
 
 Options:
-  --minimal        Install Ollama only (skip ChromaDB, notebooks, dashboard)
-  --uninstall      Remove all termux-ai-stack components
-  --verbose        Show debug logging
-  --yes, -y        Skip confirmation prompts
-  --model <name>   Ollama model to pull (default: phi3:mini)
-  --port  <num>    API server port (default: 8000)
-  --help,  -h      Show this help
+  --minimal         Install only Ollama and the CLI (no ChromaDB, no API server)
+  --skip-ollama     Do not install Ollama or download models
+  --skip-chromadb   Install the API server without ChromaDB (no RAG)
+  --model <name>    Default Ollama model (default: chosen by RAM)
+  --port  <num>     API server port (default: 8000)
+  --yes, -y         Skip confirmation prompts
+  --uninstall       Remove termux-ai-stack
+  --verbose         Show debug logging
+  --help,  -h       Show this help
 
 Examples:
   # Full install
-  curl -sL https://raw.githubusercontent.com/.../install.sh | bash
+  curl -sL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash
 
-  # Minimal install (Ollama only)
-  curl -sL https://raw.githubusercontent.com/.../install.sh | bash -s -- --minimal
+  # Ollama and the CLI only
+  curl -sL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash -s -- --minimal
 
-  # Custom model
-  bash install.sh --model llama3:8b --port 9000
+  # Another model and port, from a clone
+  bash installer/install.sh --model llama3.2:3b --port 9000
 HELPEOF
-            exit 0
-            ;;
-        *)
-            echo "Unknown option: $1 (use --help for usage)"
-            exit 1
-            ;;
-    esac
-done
-
-# ---------------------------------------------------------------------------
-# Bootstrap — ensure log directory exists before sourcing anything
-# ---------------------------------------------------------------------------
-mkdir -p "$LOG_DIR"
-: > "$LOG_FILE"   # truncate / create
-
-echo "=== termux-ai-stack installer started at $(date -Iseconds) ===" >> "$LOG_FILE"
-echo "Version: ${VERSION}" >> "$LOG_FILE"
-echo "Arguments: $*" >> "$LOG_FILE"
-echo "MINIMAL=${MINIMAL} VERBOSE=${VERBOSE} MODEL=${MODEL} PORT=${API_PORT}" >> "$LOG_FILE"
-
-# ---------------------------------------------------------------------------
-# Source utilities — clone first if running from pipe
-# ---------------------------------------------------------------------------
-_bootstrap_from_pipe() {
-    local clone_dir="${INSTALL_DIR}/.installer-repo"
-
-    if [[ -d "$clone_dir/.git" ]]; then
-        # Update existing clone
-        (cd "$clone_dir" && git pull --quiet 2>/dev/null) || true
-    else
-        echo "  Downloading installer files…"
-        git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" "$clone_dir" 2>/dev/null || {
-            echo "ERROR: Failed to clone installer repository"
-            echo "Check your internet connection and try again."
-            exit 1
-        }
-    fi
-
-    INSTALLER_DIR="${clone_dir}/installer"
 }
 
-if [[ "$RUNNING_FROM_PIPE" -eq 1 ]]; then
-    _bootstrap_from_pipe
-fi
-
-# Source shared utilities
-# shellcheck source=utils/colors.sh
-source "${INSTALLER_DIR}/utils/colors.sh"
-# shellcheck source=utils/checks.sh
-source "${INSTALLER_DIR}/utils/checks.sh"
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
 
 # ---------------------------------------------------------------------------
-# Handle --uninstall early
+# Command-line arguments
 # ---------------------------------------------------------------------------
-if [[ "$UNINSTALL" -eq 1 ]]; then
-    if [[ -f "${INSTALLER_DIR}/uninstall.sh" ]]; then
-        # shellcheck source=uninstall.sh
-        source "${INSTALLER_DIR}/uninstall.sh"
-        do_uninstall
-    else
-        error "Uninstaller not found at ${INSTALLER_DIR}/uninstall.sh"
-        exit 1
+parse_args() {
+    MINIMAL=0
+    SKIP_OLLAMA=0
+    SKIP_CHROMADB=0
+    UNINSTALL=0
+    VERBOSE=0
+    AUTO_YES=0
+    MODEL=""
+    API_PORT=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --minimal)       MINIMAL=1 ;;
+            --skip-ollama)   SKIP_OLLAMA=1 ;;
+            --skip-chromadb) SKIP_CHROMADB=1 ;;
+            --uninstall)     UNINSTALL=1 ;;
+            --verbose)       VERBOSE=1 ;;
+            --yes|-y)        AUTO_YES=1 ;;
+            --model=*)       MODEL="${1#*=}" ;;
+            --port=*)        API_PORT="${1#*=}" ;;
+            --model|--port)
+                [[ $# -ge 2 ]] || die "$1 needs a value"
+                if [[ "$1" == --model ]]; then MODEL="$2"; else API_PORT="$2"; fi
+                shift ;;
+            --help|-h)       usage; exit 0 ;;
+            *)               die "Unknown option: $1 (use --help for usage)" ;;
+        esac
+        shift
+    done
+
+    if [[ -n "$API_PORT" ]] &&
+        ! { [[ "$API_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( API_PORT <= 65535 )); }; then
+        die "--port must be a number from 1 to 65535"
     fi
-    exit $?
-fi
+    # Ollama would take a leading dash for an option
+    [[ "$MODEL" != -* ]] || die "Invalid model name: ${MODEL}"
+    (( ! (MINIMAL && SKIP_OLLAMA) )) || die "--minimal and --skip-ollama exclude each other"
+    export VERBOSE
+}
 
 # ---------------------------------------------------------------------------
-# Cleanup trap — tidy up on failure
+# Find the installer files. `curl | bash` has only this script, so download
+# the repository first.
 # ---------------------------------------------------------------------------
-_cleanup() {
+download_app() {
+    if ! command -v git &>/dev/null; then
+        command -v pkg &>/dev/null || die "git is required"
+        echo "Installing git…"
+        pkg install -y git >>"$LOG_FILE" 2>&1 </dev/null || die "Failed to install git. See ${LOG_FILE}"
+    fi
+
+    echo "Downloading termux-ai-stack…"
+    if [[ -d "${APP_DIR}/.git" ]]; then
+        { git -C "$APP_DIR" fetch --depth 1 origin "$REPO_BRANCH" &&
+          git -C "$APP_DIR" reset --hard FETCH_HEAD; } >>"$LOG_FILE" 2>&1 ||
+            die "Download failed. Check your internet connection and ${LOG_FILE}"
+    else
+        rm -rf "${APP_DIR}.new"
+        git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" "${APP_DIR}.new" >>"$LOG_FILE" 2>&1 ||
+            die "Download failed. Check your internet connection and ${LOG_FILE}"
+        rm -rf "$APP_DIR"
+        mv "${APP_DIR}.new" "$APP_DIR"
+    fi
+}
+
+locate_installer() {
+    local source="${BASH_SOURCE[0]:-}"
+    if [[ -n "$source" && -f "$(dirname "$source")/utils/colors.sh" ]]; then
+        INSTALLER_DIR="$(cd "$(dirname "$source")" && pwd -P)"
+        return
+    fi
+    if (( ! UNINSTALL )) || [[ ! -f "${APP_DIR}/installer/uninstall.sh" ]]; then
+        download_app
+    fi
+    INSTALLER_DIR="${APP_DIR}/installer"
+}
+
+# Copy a clone or an npx download, so the installation does not depend on it.
+install_app() {
+    local source
+    source="$(cd "${INSTALLER_DIR}/.." && pwd -P)"
+    mkdir -p "${INSTALL_DIR}/config"
+
+    if [[ ! -d "$APP_DIR" || "$source" != "$(cd "$APP_DIR" && pwd -P)" ]]; then
+        rm -rf "${APP_DIR}.new"
+        mkdir -p "${APP_DIR}.new"
+        local item
+        for item in package.json package-lock.json LICENSE README.md src installer; do
+            [[ ! -e "${source}/${item}" ]] || cp -R "${source}/${item}" "${APP_DIR}.new/"
+        done
+        rm -rf "$APP_DIR"
+        mv "${APP_DIR}.new" "$APP_DIR"
+    fi
+    INSTALLER_DIR="${APP_DIR}/installer"
+}
+
+# Stop what is running, and remove the program files of version 1.0. Models
+# and the ChromaDB data stay where they are.
+prepare_update() {
+    local service
+    for service in api chromadb ollama; do
+        bash "${INSTALLER_DIR}/service.sh" stop "$service" >>"$LOG_FILE" 2>&1 || true
+    done
+    if [[ -f "${INSTALL_DIR}/services/stop-all.sh" ]]; then
+        bash "${INSTALL_DIR}/services/stop-all.sh" >>"$LOG_FILE" 2>&1 || true
+        rm -rf "${INSTALL_DIR:?}"/{services,api,dashboard,chromadb/venv,ollama/bin,bin,.installer-repo}
+        debug "Removed the files of version 1.0"
+    fi
+}
+
+save_settings() {
+    local cli="${APP_DIR}/src/cli.js"
+    node "$cli" config set model.default "$MODEL" >>"$LOG_FILE" 2>&1 || return 1
+    if [[ -n "$API_PORT" ]]; then
+        node "$cli" config set api.port "$API_PORT" >>"$LOG_FILE" 2>&1 || return 1
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Tidy up after a failure or Ctrl+C
+# ---------------------------------------------------------------------------
+cleanup() {
     local exit_code=$?
-    if [[ $exit_code -ne 0 ]]; then
+    if [[ -n "${_SPINNER_PID:-}" ]]; then
+        kill "$_SPINNER_PID" 2>/dev/null || true
+    fi
+    if (( exit_code != 0 )); then
         echo "" >&2
         error "Installation failed (exit code ${exit_code})"
         error "Check the log: ${CYAN}${LOG_FILE}${RESET}"
-        # Stop any temp Ollama servers we might have left
-        if [[ -n "${_OLLAMA_TEMP_PID:-}" ]]; then
-            kill "$_OLLAMA_TEMP_PID" 2>/dev/null
-        fi
-        if [[ -n "${_SPINNER_PID:-}" ]]; then
-            kill "$_SPINNER_PID" 2>/dev/null
-        fi
     fi
 }
-trap _cleanup EXIT
 
-# ---------------------------------------------------------------------------
-# Source module installers
-# ---------------------------------------------------------------------------
-# shellcheck source=modules/setup-ollama.sh
-source "${INSTALLER_DIR}/modules/setup-ollama.sh"
-# shellcheck source=modules/setup-chromadb.sh
-source "${INSTALLER_DIR}/modules/setup-chromadb.sh"
-# shellcheck source=modules/setup-api.sh
-source "${INSTALLER_DIR}/modules/setup-api.sh"
-# shellcheck source=modules/setup-dashboard.sh
-source "${INSTALLER_DIR}/modules/setup-dashboard.sh"
+print_summary() {
+    local -a failed=("$@")
 
-# ===========================================================================
-#  MAIN INSTALLATION FLOW
-# ===========================================================================
-
-main() {
-    # --- Banner ---
-    banner
-
-    printf "  ${DIM}Version ${VERSION}${RESET}\n\n" >&2
-
-    # --- Determine step count ---
-    local total_steps=5
-    if [[ "$MINIMAL" -eq 1 ]]; then
-        total_steps=3
-        info "Minimal mode: installing Ollama only"
+    echo "" >&2
+    hr
+    if (( ${#failed[@]} )); then
+        local list
+        printf -v list '%s, ' "${failed[@]}"
+        warn "${BOLD}Installed, but without: ${list%, }${RESET}"
+        info "Details: ${CYAN}${LOG_FILE}${RESET}. Run the installer again to retry"
+    else
+        success "${BOLD}Installation complete!${RESET}"
     fi
 
-    # --- Confirmation ---
-    if [[ "$AUTO_YES" -ne 1 ]]; then
-        info "This will install the termux-ai-stack to ${BOLD}${INSTALL_DIR}${RESET}"
+    printf "\n  ${BOLD}${UNDERLINE}Quick Start${RESET}\n\n" >&2
+    kv "Start:"      "termux-ai-stack start"
+    kv "Stop:"       "termux-ai-stack stop"
+    kv "Dashboard:"  "termux-ai-stack dashboard"
+    kv "Chat:"       "ollama run ${MODEL}"
+    if (( ! MINIMAL )); then
+        kv "API docs:" "http://localhost:$(node "${APP_DIR}/src/cli.js" config get apiPort)/docs"
+    fi
+    if ! is_termux; then
+        printf "\n" >&2
+        info "Open a new terminal first, or run: ${CYAN}source \"${INSTALL_DIR}/aliases.sh\"${RESET}"
+    fi
+    hr
+    printf "\n  ${BOLD}${GREEN}Happy hacking! 🚀${RESET}\n\n" >&2
+}
+
+# ===========================================================================
+#  Main
+# ===========================================================================
+main() {
+    parse_args "$@"
+
+    if (( UNINSTALL )) && [[ ! -d "$INSTALL_DIR" ]]; then
+        echo "Nothing to uninstall: ${INSTALL_DIR} does not exist"
+        exit 0
+    fi
+    mkdir -p "$INSTALL_DIR"
+    echo "=== termux-ai-stack installer, $(date '+%Y-%m-%d %H:%M:%S'), options: $* ===" > "$LOG_FILE"
+
+    locate_installer
+    # shellcheck source=utils/colors.sh
+    source "${INSTALLER_DIR}/utils/colors.sh"
+    # shellcheck source=utils/env.sh
+    source "${INSTALLER_DIR}/utils/env.sh"
+    # shellcheck source=utils/checks.sh
+    source "${INSTALLER_DIR}/utils/checks.sh"
+    # shellcheck source=modules/setup-ollama.sh
+    source "${INSTALLER_DIR}/modules/setup-ollama.sh"
+    # shellcheck source=modules/setup-api.sh
+    source "${INSTALLER_DIR}/modules/setup-api.sh"
+    # shellcheck source=modules/setup-dashboard.sh
+    source "${INSTALLER_DIR}/modules/setup-dashboard.sh"
+
+    if (( UNINSTALL )); then
+        local -a options=()
+        (( ! AUTO_YES )) || options+=(--yes)
+        exec bash "${INSTALLER_DIR}/uninstall.sh" "${options[@]}"
+    fi
+
+    trap cleanup EXIT
+    banner
+
+    local total=5
+    (( ! MINIMAL )) || total=4
+
+    step 1 "$total" "System checks"
+    run_all_checks || exit 1
+
+    if (( ! AUTO_YES )); then
         echo "" >&2
+        info "This will install termux-ai-stack to ${BOLD}${INSTALL_DIR}${RESET}"
         if ! confirm "Proceed with installation?"; then
             info "Installation cancelled"
             exit 0
         fi
     fi
 
-    echo "" >&2
+    [[ -n "$MODEL" ]] || MODEL="$(default_model_for_ram "${TOTAL_RAM_MB:-0}")"
+    local -a failed=()
+    local ollama_part="Ollama or some of its models"
 
-    # -----------------------------------------------------------------------
-    # Step 1: System Checks
-    # -----------------------------------------------------------------------
-    step 1 "$total_steps" "System checks"
-
-    run_all_checks || {
-        error "System requirements not met — aborting"
-        warn "Use ${CYAN}--verbose${RESET} for more details, or override at your own risk"
+    # The CLI comes first: it is small, and everything else is controlled by it.
+    step 2 "$total" "Installing the CLI and dashboard"
+    prepare_update
+    install_app
+    if ! setup_dashboard; then
+        error "The CLI could not be installed"
         exit 1
-    }
-
-    # -----------------------------------------------------------------------
-    # Step 2: Environment Setup (proot-distro + base packages)
-    # -----------------------------------------------------------------------
-    step 2 "$total_steps" "Preparing environment"
-
-    mkdir -p "${INSTALL_DIR}/bin" \
-             "${INSTALL_DIR}/services" \
-             "${INSTALL_DIR}/config"
-
-    # Install proot-distro if in Termux and not already present
-    if [[ "${IS_TERMUX:-0}" -eq 1 ]]; then
-        if ! command -v proot-distro &>/dev/null; then
-            info "Installing proot-distro…"
-            start_spinner "Installing proot-distro…"
-            if pkg install -y proot-distro >>"$LOG_FILE" 2>&1; then
-                stop_spinner 0 "proot-distro installed"
-            else
-                stop_spinner 1 "proot-distro installation failed"
-                warn "Continuing without proot — some features may not work"
-            fi
-        else
-            success "proot-distro already installed"
-        fi
-
-        # Set up Ubuntu if not present
-        if ! proot-distro list 2>/dev/null | grep -q "ubuntu"; then
-            info "Installing Ubuntu via proot-distro…"
-            start_spinner "Setting up Ubuntu environment…"
-            if proot-distro install ubuntu >>"$LOG_FILE" 2>&1; then
-                stop_spinner 0 "Ubuntu environment ready"
-            else
-                stop_spinner 1 "Ubuntu setup failed"
-                warn "Continuing with Termux native environment"
-            fi
-        else
-            success "Ubuntu proot environment already configured"
-        fi
     fi
+    save_settings || { error "Could not save the settings"; exit 1; }
 
-    # Ensure essential packages are available
-    local essential_pkgs=()
-    command -v curl  &>/dev/null || essential_pkgs+=(curl)
-    command -v git   &>/dev/null || essential_pkgs+=(git)
-    command -v python3 &>/dev/null || essential_pkgs+=(python)
-
-    if [[ ${#essential_pkgs[@]} -gt 0 ]]; then
-        info "Installing missing packages: ${essential_pkgs[*]}"
-        if [[ "${IS_TERMUX:-0}" -eq 1 ]]; then
-            pkg install -y "${essential_pkgs[@]}" >>"$LOG_FILE" 2>&1 || true
-        elif command -v apt-get &>/dev/null; then
-            sudo apt-get install -y "${essential_pkgs[@]}" >>"$LOG_FILE" 2>&1 || true
-        fi
-    fi
-
-    success "Environment ready"
-
-    progress_bar 2 "$total_steps"
-
-    # -----------------------------------------------------------------------
-    # Step 3: Install Ollama
-    # -----------------------------------------------------------------------
-    step 3 "$total_steps" "Installing Ollama"
-
-    setup_ollama --model "$MODEL" || {
-        error "Ollama installation failed"
-        exit 1
-    }
-
-    progress_bar 3 "$total_steps"
-
-    # -----------------------------------------------------------------------
-    # Steps 4–5: Full install only
-    # -----------------------------------------------------------------------
-    if [[ "$MINIMAL" -eq 0 ]]; then
-
-        # Step 4: ChromaDB + API
-        step 4 "$total_steps" "Installing ChromaDB & API server"
-
-        setup_chromadb || {
-            warn "ChromaDB installation failed — continuing"
-        }
-
-        setup_api --port "$API_PORT" || {
-            warn "API server installation failed — continuing"
-        }
-
-        progress_bar 4 "$total_steps"
-
-        # Step 5: Dashboard
-        step 5 "$total_steps" "Installing TUI dashboard"
-
-        setup_dashboard || {
-            warn "Dashboard installation failed — continuing"
-        }
-
-        progress_bar 5 "$total_steps"
-    fi
-
-    # -----------------------------------------------------------------------
-    # Create master start/stop/status scripts
-    # -----------------------------------------------------------------------
-    _create_master_scripts
-
-    # -----------------------------------------------------------------------
-    # Record installation metadata
-    # -----------------------------------------------------------------------
-    cat > "${INSTALL_DIR}/config/install-meta.json" << METAEOF
-{
-  "version": "${VERSION}",
-  "installed_at": "$(date -Iseconds)",
-  "arch": "${ARCH:-unknown}",
-  "minimal": ${MINIMAL},
-  "model": "${MODEL}",
-  "api_port": ${API_PORT},
-  "installer_source": "${RUNNING_FROM_PIPE:+pipe}${RUNNING_FROM_PIPE:+local}"
-}
-METAEOF
-
-    # -----------------------------------------------------------------------
-    # Summary
-    # -----------------------------------------------------------------------
-    _print_summary
-}
-
-# ---------------------------------------------------------------------------
-# Master service scripts (start-all, stop-all, status-all)
-# ---------------------------------------------------------------------------
-_create_master_scripts() {
-    local services_dir="${INSTALL_DIR}/services"
-
-    # --- start-all.sh ---
-    cat > "${services_dir}/start-all.sh" << 'SAEOF'
-#!/usr/bin/env bash
-# Start all termux-ai-stack services
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-echo "Starting termux-ai-stack services…"
-
-for service_dir in "$SCRIPT_DIR"/*/; do
-    if [[ -f "${service_dir}start.sh" ]]; then
-        service_name=$(basename "$service_dir")
-        echo "  Starting ${service_name}…"
-        bash "${service_dir}start.sh"
-    fi
-done
-
-echo "All services started."
-SAEOF
-    chmod +x "${services_dir}/start-all.sh"
-
-    # --- stop-all.sh ---
-    cat > "${services_dir}/stop-all.sh" << 'SOEOF'
-#!/usr/bin/env bash
-# Stop all termux-ai-stack services
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-echo "Stopping termux-ai-stack services…"
-
-for service_dir in "$SCRIPT_DIR"/*/; do
-    if [[ -f "${service_dir}stop.sh" ]]; then
-        service_name=$(basename "$service_dir")
-        echo "  Stopping ${service_name}…"
-        bash "${service_dir}stop.sh"
-    fi
-done
-
-echo "All services stopped."
-SOEOF
-    chmod +x "${services_dir}/stop-all.sh"
-
-    # --- status-all.sh ---
-    cat > "${services_dir}/status-all.sh" << 'STEOF'
-#!/usr/bin/env bash
-# Show status of all termux-ai-stack services
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-echo "termux-ai-stack service status:"
-echo "────────────────────────────────"
-
-for service_dir in "$SCRIPT_DIR"/*/; do
-    if [[ -f "${service_dir}status.sh" ]]; then
-        service_name=$(basename "$service_dir")
-        printf "  %-14s " "${service_name}:"
-        bash "${service_dir}status.sh" 2>/dev/null || true
-    fi
-done
-STEOF
-    chmod +x "${services_dir}/status-all.sh"
-
-    debug "Master service scripts created"
-}
-
-# ---------------------------------------------------------------------------
-# Print installation summary
-# ---------------------------------------------------------------------------
-_print_summary() {
-    echo "" >&2
-    hr
-    printf "\n" >&2
-    success "${BOLD}Installation complete!${RESET}"
-    printf "\n" >&2
-
-    printf "  ${BOLD}${UNDERLINE}Installed Components${RESET}\n\n" >&2
-
-    kv "Ollama"       "✔ Installed (model: ${MODEL})"
-    if [[ "$MINIMAL" -eq 0 ]]; then
-        kv "ChromaDB"     "✔ Installed (port: 8100)"
-        kv "API Server"   "✔ Installed (port: ${API_PORT})"
-        kv "Dashboard"    "✔ Installed"
+    if (( MINIMAL )); then
+        step 3 "$total" "Installing Ollama"
+        setup_ollama "$MODEL" || failed+=("${ollama_part}")
     else
-        kv "ChromaDB"     "— Skipped (minimal mode)"
-        kv "API Server"   "— Skipped (minimal mode)"
-        kv "Dashboard"    "— Skipped (minimal mode)"
+        step 3 "$total" "Installing the API server and ChromaDB"
+        setup_api "$(( ! SKIP_CHROMADB ))" || failed+=("API server")
+
+        step 4 "$total" "Installing Ollama"
+        if (( SKIP_OLLAMA )); then
+            info "Skipped"
+        else
+            # all-minilm (46 MB) creates the embeddings for RAG
+            setup_ollama "$MODEL" all-minilm || failed+=("${ollama_part}")
+        fi
     fi
 
-    printf "\n" >&2
-    printf "  ${BOLD}${UNDERLINE}Quick Start${RESET}\n\n" >&2
-
-    kv "Start all:"    "${INSTALL_DIR}/services/start-all.sh"
-    kv "Stop all:"     "${INSTALL_DIR}/services/stop-all.sh"
-    kv "Dashboard:"    "ai-dashboard"
-    kv "Chat:"         "ollama run ${MODEL}"
-
-    printf "\n" >&2
-    printf "  ${BOLD}${UNDERLINE}Add to your shell${RESET}\n\n" >&2
-    printf "  ${CYAN}source \"%s/aliases.sh\"${RESET}\n" "$INSTALL_DIR" >&2
-
-    printf "\n" >&2
-    info "Install log: ${CYAN}${LOG_FILE}${RESET}"
-    printf "\n" >&2
-    hr
-    printf "\n" >&2
-    printf "  ${BOLD}${GREEN}Happy hacking! 🚀${RESET}\n\n" >&2
+    step "$total" "$total" "Done"
+    trap - EXIT # from here on the summary says what is missing
+    print_summary "${failed[@]}"
+    (( ${#failed[@]} == 0 )) || exit 1
 }
 
-# ===========================================================================
-#  Run
-# ===========================================================================
+# Bash reads a piped script while it runs. Keep all code in functions and this
+# call on the last line, so that a broken download runs nothing.
 main "$@"
