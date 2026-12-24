@@ -24,6 +24,7 @@ build/
 
 # android
 android/.gradle/
+android/.kotlin/
 android/local.properties
 android/app/build/
 android/*.jks
@@ -33,7 +34,6 @@ android/*.keystore
 
 # gradle
 .gradle/
-gradle-wrapper.jar
 
 # ide
 .idea/
