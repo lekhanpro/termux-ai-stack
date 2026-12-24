@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+'use strict';
+
+// Stands in for the real Ollama: `ollama serve` answers on $OLLAMA_HOST.
+
+const http = require('http');
+
+if (process.argv[2] === '--version') {
+  console.log('ollama version is 0.0.0-fake');
+  process.exit();
+}
+
+const [host, port] = process.env.OLLAMA_HOST.split(':');
+const MODEL = {
+  name: 'phi3:mini',
+  size: 2176178913,
+  details: { family: 'phi3', parameter_size: '3.8B', quantization_level: 'Q4_0' },
+};
+
+http.createServer(async (req, res) => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  const { model } = body ? JSON.parse(body) : {};
+
+  switch (req.url) {
+    case '/api/version':
+      res.end('{"version":"0.0.0"}');
+      break;
+    case '/api/tags':
+      res.end(JSON.stringify({ models: [MODEL] }));
+      break;
+    case '/api/ps':
+      res.end('{"models":[]}');
+      break;
+    case '/api/pull':
+      if (model === 'missing') {
+        res.end('{"status":"pulling manifest"}\n{"error":"pull model manifest: file does not exist"}\n');
+      } else if (model === 'cut-off') {
+        res.end('{"status":"pulling manifest"}\n');
+      } else {
+        // Split in the middle of a line, as the network does
+        res.write('{"status":"pulling manifest"}\n{"status":"downloading","tot');
+        setTimeout(() => res.end('al":10,"completed":5}\n{"status":"success"}'), 20);
+      }
+      break;
+    case '/api/delete':
+      res.statusCode = model === MODEL.name ? 200 : 404;
+      res.end(res.statusCode === 200 ? '' : `{"error":"model '${model}' not found"}`);
+      break;
+    default:
+      res.statusCode = 404;
+      res.end();
+  }
+}).listen(Number(port), host);

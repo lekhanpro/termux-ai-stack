@@ -1,220 +1,131 @@
 'use strict';
 
-const { execSync, spawn } = require('child_process');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { isTermux } = require('./system');
 
-const SERVICE_DEFS = {
-  ollama: {
-    name: 'Ollama',
-    pidFile: 'ollama.pid',
-    healthUrl: () => `http://127.0.0.1:${config.get('ollamaPort')}/api/tags`,
-    startCmd: () => (isTermux() ? 'ollama serve' : 'ollama serve'),
-    defaultPort: () => config.get('ollamaPort'),
-  },
-  chromadb: {
-    name: 'ChromaDB',
-    pidFile: 'chromadb.pid',
-    healthUrl: () => `http://127.0.0.1:${config.get('chromadbPort')}/api/v1/heartbeat`,
-    startCmd: () => {
-      const dataPath = config.get('chromadbPath');
-      const port = config.get('chromadbPort');
-      return `chroma run --host 0.0.0.0 --port ${port} --path "${dataPath}"`;
-    },
-    defaultPort: () => config.get('chromadbPort'),
-  },
-  api: {
-    name: 'API Server',
-    pidFile: 'api.pid',
-    healthUrl: () => `http://127.0.0.1:${config.get('apiPort')}/health`,
-    startCmd: () => `node ${path.join(__dirname, '..', 'api', 'server.js')}`,
-    defaultPort: () => config.get('apiPort'),
-  },
+const SERVICE_SCRIPT = path.join(__dirname, '..', '..', 'installer', 'service.sh');
+const NOT_INSTALLED = 3; // exit code of service.sh
+
+// In the order in which they start. Paths and process names match service.sh.
+const SERVICES = {
+  ollama: { name: 'Ollama', port: 'ollamaPort', health: '/api/version', process: 'ollama serve' },
+  chromadb: { name: 'ChromaDB', port: 'chromadbPort', health: '/api/v2/heartbeat', process: 'chroma run' },
+  api: { name: 'API Server', port: 'apiPort', health: '/health', process: 'uvicorn main:app' },
 };
 
-function getPidPath(service) {
-  return path.join(config.PIDS_DIR, SERVICE_DEFS[service].pidFile);
+function getService(service) {
+  if (!Object.hasOwn(SERVICES, service)) {
+    throw new Error(`Unknown service: ${service}. Available: ${Object.keys(SERVICES).join(', ')}`);
+  }
+  return SERVICES[service];
 }
 
+/** The settings as environment variables for service.sh. */
+function serviceEnv() {
+  const c = config.getAll();
+  return {
+    STACK_DIR: config.CONFIG_DIR,
+    OLLAMA_PORT: String(c.ollamaPort),
+    CHROMADB_PORT: String(c.chromadbPort),
+    CHROMADB_DATA: c.chromadbPath,
+    API_HOST: c.apiHost,
+    API_PORT: String(c.apiPort),
+    TERMUX_AI_API_KEY: c.apiKey,
+    TERMUX_AI_CORS_ORIGINS: c.corsOrigins,
+    TERMUX_AI_RATE_LIMIT: String(c.rateLimit),
+    TERMUX_AI_LOG_LEVEL: c.logLevel,
+    TERMUX_AI_DEFAULT_MODEL: c.defaultModel,
+    TERMUX_AI_EMBEDDING_MODEL: c.embeddingModel,
+  };
+}
+
+/** The PID of a running service, or null. A PID file can outlive a reboot. */
 function readPid(service) {
-  const pidPath = getPidPath(service);
   try {
-    if (fs.existsSync(pidPath)) {
-      return parseInt(fs.readFileSync(pidPath, 'utf8').trim(), 10);
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
-
-function writePid(service, pid) {
-  config.ensureDirs();
-  fs.writeFileSync(getPidPath(service), String(pid), 'utf8');
-}
-
-function removePid(service) {
-  const pidPath = getPidPath(service);
-  try {
-    if (fs.existsSync(pidPath)) fs.unlinkSync(pidPath);
-  } catch {
-    // ignore
-  }
-}
-
-function isProcessRunning(pid) {
-  if (!pid) return false;
-  try {
+    const pid = parseInt(fs.readFileSync(path.join(config.PIDS_DIR, `${service}.pid`), 'utf8'), 10);
+    if (!(pid > 0)) return null;
     process.kill(pid, 0);
-    return true;
+    if (fs.existsSync('/proc/self/cmdline')) {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' ');
+      if (![SERVICES[service].process, `service.sh run ${service}`].some((s) => cmdline.includes(s))) {
+        return null;
+      }
+    }
+    return pid;
   } catch {
-    return false;
+    return null;
   }
 }
 
 async function checkHealth(service) {
-  const def = SERVICE_DEFS[service];
-  if (!def) return { running: false, healthy: false, error: 'Unknown service' };
-
+  const def = getService(service);
+  const port = config.get(def.port);
   const pid = readPid(service);
-  const processAlive = isProcessRunning(pid);
 
   let healthy = false;
-  let statusCode = null;
   let error = null;
-
   try {
-    const fetch = require('node-fetch');
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-
-    const res = await fetch(def.healthUrl(), { signal: controller.signal });
-    clearTimeout(timeout);
-    statusCode = res.status;
+    const res = await fetch(`http://127.0.0.1:${port}${def.health}`, { signal: AbortSignal.timeout(3000) });
+    await res.body?.cancel();
     healthy = res.ok;
+    if (!healthy) error = `HTTP ${res.status}`;
   } catch (err) {
-    error = err.code === 'ECONNREFUSED' ? 'Connection refused' : err.message;
+    error = err.cause?.code === 'ECONNREFUSED' ? 'Not running' : err.cause?.message || err.message;
   }
 
-  return {
-    name: def.name,
-    running: processAlive || healthy,
-    healthy,
-    pid: processAlive ? pid : null,
-    port: def.defaultPort(),
-    statusCode,
-    error: healthy ? null : error,
-  };
+  return { name: def.name, running: healthy || pid !== null, healthy, pid, port, error };
 }
 
-async function startService(service) {
-  const def = SERVICE_DEFS[service];
-  if (!def) throw new Error(`Unknown service: ${service}`);
-
-  const existing = await checkHealth(service);
-  if (existing.healthy) {
-    return { started: false, message: `${def.name} is already running`, pid: existing.pid };
-  }
-
-  config.ensureDirs();
-
-  const logPath = path.join(config.LOGS_DIR, `${service}.log`);
-  const logStream = fs.openSync(logPath, 'a');
-
-  const cmdParts = def.startCmd().split(' ');
-  const child = spawn(cmdParts[0], cmdParts.slice(1), {
-    detached: true,
-    stdio: ['ignore', logStream, logStream],
-    env: {
-      ...process.env,
-      OLLAMA_HOST: `0.0.0.0:${config.get('ollamaPort')}`,
-    },
+/** Run service.sh. Resolves to {ok, installed, message}; never rejects for a failed service. */
+function control(action, service) {
+  getService(service);
+  const env = { ...process.env, ...serviceEnv() };
+  return new Promise((resolve) => {
+    execFile('bash', [SERVICE_SCRIPT, action, service], { env }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        installed: err?.code !== NOT_INSTALLED,
+        message: `${stderr}${stdout}`.trim() || err?.message || '',
+      });
+    });
   });
-
-  child.unref();
-  writePid(service, child.pid);
-  fs.closeSync(logStream);
-
-  // Wait briefly for process to start
-  await new Promise(resolve => setTimeout(resolve, 1500));
-
-  const alive = isProcessRunning(child.pid);
-  return {
-    started: alive,
-    message: alive ? `${def.name} started (PID: ${child.pid})` : `${def.name} failed to start`,
-    pid: alive ? child.pid : null,
-  };
 }
 
-async function stopService(service) {
-  const def = SERVICE_DEFS[service];
-  if (!def) throw new Error(`Unknown service: ${service}`);
-
-  const pid = readPid(service);
-  if (!pid || !isProcessRunning(pid)) {
-    removePid(service);
-    return { stopped: true, message: `${def.name} is not running` };
+async function controlAll(action, services) {
+  const results = {};
+  for (const service of services) {
+    results[service] = await control(action, service);
   }
-
-  try {
-    // Attempt graceful shutdown
-    process.kill(pid, 'SIGTERM');
-    await new Promise(resolve => setTimeout(resolve, 2000));
-
-    if (isProcessRunning(pid)) {
-      process.kill(pid, 'SIGKILL');
-      await new Promise(resolve => setTimeout(resolve, 500));
-    }
-
-    removePid(service);
-    return { stopped: true, message: `${def.name} stopped (PID: ${pid})` };
-  } catch (err) {
-    removePid(service);
-    return { stopped: true, message: `${def.name} process ended`, error: err.message };
-  }
+  return results;
 }
+
+const startService = (service) => control('start', service);
+const stopService = (service) => control('stop', service);
 
 async function restartService(service) {
-  await stopService(service);
-  await new Promise(resolve => setTimeout(resolve, 500));
-  return startService(service);
+  const stopped = await stopService(service);
+  return stopped.ok ? startService(service) : stopped;
 }
 
-async function getAllStatuses() {
-  const results = {};
-  for (const svc of Object.keys(SERVICE_DEFS)) {
-    results[svc] = await checkHealth(svc);
-  }
-  return results;
-}
-
-async function startAll() {
-  const results = {};
-  for (const svc of Object.keys(SERVICE_DEFS)) {
-    results[svc] = await startService(svc);
-  }
-  return results;
-}
-
-async function stopAll() {
-  const results = {};
-  const services = Object.keys(SERVICE_DEFS).reverse();
-  for (const svc of services) {
-    results[svc] = await stopService(svc);
-  }
-  return results;
-}
+const startAll = () => controlAll('start', Object.keys(SERVICES));
+const stopAll = () => controlAll('stop', Object.keys(SERVICES).reverse());
 
 async function restartAll() {
   await stopAll();
-  await new Promise(resolve => setTimeout(resolve, 1000));
   return startAll();
 }
 
+async function getAllStatuses() {
+  const names = Object.keys(SERVICES);
+  const statuses = await Promise.all(names.map(checkHealth));
+  return Object.fromEntries(names.map((name, i) => [name, statuses[i]]));
+}
+
 module.exports = {
-  SERVICE_DEFS,
+  SERVICES,
+  serviceEnv,
   checkHealth,
   startService,
   stopService,
@@ -223,6 +134,4 @@ module.exports = {
   startAll,
   stopAll,
   restartAll,
-  readPid,
-  isProcessRunning,
 };

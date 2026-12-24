@@ -2,22 +2,24 @@
 'use strict';
 
 const blessed = require('blessed');
-const contrib = require('blessed-contrib');
-const path = require('path');
 
-const { createStatusIndicator, createResourceGauge, createLogViewer, createInfoPanel, createHelpOverlay } = require('./widgets');
+const { createLogViewer, createInfoPanel, createHelpOverlay } = require('./widgets');
+const config = require('../lib/config');
+const { followLogs } = require('../lib/logs');
 const { getFullSystemInfo, getMemoryInfo, getCpuInfo, getDiskInfo } = require('../lib/system');
-const { getAllStatuses, startAll, stopAll, restartAll } = require('../lib/services');
+const { SERVICES, getAllStatuses, startAll, stopAll, restartAll } = require('../lib/services');
 const { listModels, getRunningModels } = require('../lib/models');
 
-const REFRESH_INTERVAL = 2000;
-let refreshTimer = null;
+// Below this width (a phone in portrait) the panels are stacked.
+const WIDE = 80;
 
 function createDashboard() {
+  const { dashboardRefreshInterval, maxLogLines } = config.getAll();
   const screen = blessed.screen({
     smartCSR: true,
     title: 'termux-ai-stack Dashboard',
     fullUnicode: true,
+    forceUnicode: true, // do not depend on LANG, which may lack ".UTF-8"
     autoPadding: true,
   });
 
@@ -30,7 +32,6 @@ function createDashboard() {
     height: 3,
     tags: true,
     style: { fg: 'white', bg: 'blue' },
-    content: '{center}{bold} 🤖 termux-ai-stack Dashboard {/bold}  ─  AI Development Environment on Android{/center}',
   });
 
   // ─── Main grid area (below header, above footer) ──────────────────
@@ -66,7 +67,7 @@ function createDashboard() {
       label: { fg: 'cyan', bold: true },
       fg: 'white',
     },
-    padding: { left: 1, right: 1, top: 1 },
+    padding: { left: 1, right: 1 },
     content: 'Loading...',
   });
 
@@ -105,6 +106,7 @@ function createDashboard() {
     width: '100%',
     height: '35%',
     label: ' 📋 Logs ',
+    maxLines: maxLogLines,
   });
 
   // ─── Footer ────────────────────────────────────────────────────────
@@ -116,11 +118,48 @@ function createDashboard() {
     height: 3,
     tags: true,
     style: { fg: 'white', bg: 'blue' },
-    content: '{center} {bold}q{/bold} Quit  │  {bold}r{/bold} Restart  │  {bold}s{/bold} Stop  │  {bold}t{/bold} Start  │  {bold}h{/bold} Help  │  {bold}↑↓{/bold} Scroll Logs {/center}',
   });
 
   // ─── Help overlay ──────────────────────────────────────────────────
   const helpOverlay = createHelpOverlay(screen);
+
+  // ─── Layout ────────────────────────────────────────────────────────
+
+  const isWide = () => screen.width >= WIDE;
+
+  function layout() {
+    const wide = isWide();
+    header.setContent(wide
+      ? '{center}{bold} 🤖 termux-ai-stack Dashboard {/bold}  ─  AI Development Environment on Android{/center}'
+      : '{center}{bold} 🤖 termux-ai-stack {/bold}{/center}');
+    footer.setContent(`{center}${[
+      ['q', 'Quit'], ['r', 'Restart'], ['s', 'Stop'], ['t', 'Start'], ['h', 'Help'],
+      ...(wide ? [['↑↓', 'Scroll Logs']] : []),
+    ].map(([key, text]) => `{bold}${key}{/bold} ${text}`).join(wide ? '  │  ' : ' │ ')}{/center}`);
+
+    systemPanel.hidden = !wide; // `termux-ai-stack info` shows the same
+    helpOverlay.width = Math.min(50, screen.width);
+    const place = (box, top, left, width, height) => {
+      box.position = { ...box.position, top, left, width, height };
+    };
+    if (wide) {
+      place(servicesBox, 0, '60%', '40%', '35%');
+      place(modelPanel, '35%', 0, '60%', '30%');
+      place(statsBox, '35%', '60%', '40%', '30%');
+      place(logViewer, '65%', 0, '100%', '35%');
+    } else {
+      place(servicesBox, 0, 0, '100%', 5);
+      place(statsBox, 5, 0, '100%', 5);
+      place(modelPanel, 10, 0, '100%', 5);
+      place(logViewer, 15, 0, '100%', '100%-15');
+    }
+  }
+
+  layout();
+  screen.on('resize', () => {
+    layout();
+    refreshAll();
+  });
 
   // ─── Data update functions ─────────────────────────────────────────
 
@@ -147,15 +186,15 @@ function createDashboard() {
     try {
       const statuses = await getAllStatuses();
       const lines = [];
-      for (const [key, svc] of Object.entries(statuses)) {
+      for (const svc of Object.values(statuses)) {
         const icon = svc.healthy ? '{green-fg}●{/}' : svc.running ? '{yellow-fg}●{/}' : '{red-fg}●{/}';
         const label = svc.healthy ? '{green-fg}✓ Running{/}' : svc.running ? '{yellow-fg}⚠ Degraded{/}' : '{red-fg}✗ Stopped{/}';
         const port = svc.port ? `:${svc.port}` : '';
-        lines.push(`${icon}  ${svc.name.padEnd(14)} ${label}${port}`);
+        lines.push(`${icon}  ${svc.name.padEnd(14)} ${label} ${port}`);
       }
       servicesBox.setContent(lines.join('\n'));
     } catch (err) {
-      servicesBox.setContent(`{red-fg}Error: ${err.message}{/}`);
+      servicesBox.setContent(`{red-fg}Error: ${blessed.escape(err.message)}{/}`);
     }
   }
 
@@ -200,116 +239,123 @@ function createDashboard() {
       const cpuBar = buildBar('CPU', cpu.usagePercent);
       const diskBar = buildBar('Disk', disk.usagePercent);
 
-      statsBox.setContent([memBar, '', cpuBar, '', diskBar].join('\n'));
+      statsBox.setContent([memBar, cpuBar, diskBar].join(isWide() ? '\n\n' : '\n'));
     } catch (err) {
-      statsBox.setContent(`Error: ${err.message}`);
+      statsBox.setContent(`Error: ${blessed.escape(err.message)}`);
     }
   }
 
   function buildBar(label, percent) {
     const clamped = Math.max(0, Math.min(100, percent));
     const width = 18;
-    const filled = Math.round((clamped / width * 100) > 100 ? width : (clamped / 100) * width);
+    const filled = Math.round((clamped / 100) * width);
     const empty = width - filled;
     const color = clamped > 85 ? 'red' : clamped > 65 ? 'yellow' : 'green';
     return `${label.padEnd(5)} {${color}-fg}${'█'.repeat(filled)}{/}${'░'.repeat(empty)} ${clamped}%`;
   }
 
+  const readServiceLogs = followLogs(Object.keys(SERVICES));
+
+  function updateLogs() {
+    for (const { service, text } of readServiceLogs()) {
+      logViewer.addLog(`${service}: ${text}`, 'debug');
+    }
+  }
+
+  let refreshing = false;
+
   async function refreshAll() {
-    updateSystemInfo();
-    updateResources();
-    await updateServices();
-    await updateModels();
+    // A slow phone may need longer than one interval
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      updateSystemInfo();
+      updateResources();
+      updateLogs();
+      await updateServices();
+      await updateModels();
+    } catch (err) {
+      logViewer.addLog(`Refresh error: ${err.message}`, 'error');
+    } finally {
+      refreshing = false;
+    }
     screen.render();
   }
 
   // ─── Keyboard bindings ─────────────────────────────────────────────
 
-  screen.key(['q', 'C-c'], () => {
-    cleanup();
+  function quit() {
+    clearInterval(refreshTimer);
+    screen.destroy();
     process.exit(0);
-  });
+  }
+
+  screen.key(['q', 'C-c'], quit);
 
   screen.key(['escape'], () => {
-    if (!helpOverlay.hidden) {
+    if (helpOverlay.hidden) {
+      quit();
+    } else {
       helpOverlay.hide();
       screen.render();
-    } else {
-      cleanup();
-      process.exit(0);
     }
   });
 
   screen.key(['h', '?'], () => {
-    if (helpOverlay.hidden) {
-      helpOverlay.show();
-      helpOverlay.focus();
-    } else {
-      helpOverlay.hide();
-    }
+    helpOverlay.toggle();
     screen.render();
   });
 
-  screen.key(['r'], async () => {
-    logViewer.addLog('Restarting all services...', 'warning');
+  let busy = false;
+
+  /** Run one long action at a time: stopping while starting confuses both. */
+  async function runAction(title, level, action) {
+    if (busy) {
+      logViewer.addLog('Still busy with the previous action', 'warning');
+      screen.render();
+      return;
+    }
+    busy = true;
+    logViewer.addLog(title, level);
     screen.render();
     try {
-      const results = await restartAll();
-      for (const [svc, result] of Object.entries(results)) {
-        logViewer.addLog(result.message, result.started ? 'success' : 'error');
-      }
+      await action();
     } catch (err) {
-      logViewer.addLog(`Restart failed: ${err.message}`, 'error');
+      logViewer.addLog(`Failed: ${err.message}`, 'error');
+    } finally {
+      busy = false;
     }
     await refreshAll();
-  });
+  }
 
-  screen.key(['s'], async () => {
-    logViewer.addLog('Stopping all services...', 'warning');
-    screen.render();
-    try {
-      const results = await stopAll();
-      for (const [svc, result] of Object.entries(results)) {
-        logViewer.addLog(result.message, result.stopped ? 'success' : 'error');
-      }
-    } catch (err) {
-      logViewer.addLog(`Stop failed: ${err.message}`, 'error');
+  function logResults(results) {
+    for (const { ok, installed, message } of Object.values(results)) {
+      logViewer.addLog(message, ok ? 'success' : installed ? 'error' : 'warning');
     }
-    await refreshAll();
-  });
+  }
 
-  screen.key(['t'], async () => {
-    logViewer.addLog('Starting all services...', 'info');
-    screen.render();
-    try {
-      const results = await startAll();
-      for (const [svc, result] of Object.entries(results)) {
-        logViewer.addLog(result.message, result.started ? 'success' : 'warning');
-      }
-    } catch (err) {
-      logViewer.addLog(`Start failed: ${err.message}`, 'error');
-    }
-    await refreshAll();
-  });
+  screen.key(['r'], () => runAction('Restarting all services...', 'warning', async () => {
+    logResults(await restartAll());
+  }));
 
-  screen.key(['d'], async () => {
-    logViewer.addLog('Running diagnostics...', 'info');
-    screen.render();
-    try {
-      const { runAllChecks } = require('../lib/doctor');
-      const checks = await runAllChecks();
-      for (const c of checks) {
-        const level = c.passed ? 'success' : c.severity === 'warning' ? 'warning' : 'error';
-        logViewer.addLog(`${c.icon} ${c.name}: ${c.detail}`, level);
-      }
-    } catch (err) {
-      logViewer.addLog(`Diagnostics failed: ${err.message}`, 'error');
+  screen.key(['s'], () => runAction('Stopping all services...', 'warning', async () => {
+    logResults(await stopAll());
+  }));
+
+  screen.key(['t'], () => runAction('Starting all services...', 'info', async () => {
+    logResults(await startAll());
+  }));
+
+  screen.key(['d'], () => runAction('Running diagnostics...', 'info', async () => {
+    const { runAllChecks } = require('../lib/doctor');
+    for (const c of await runAllChecks()) {
+      const level = c.passed ? 'success' : c.severity === 'warning' ? 'warning' : 'error';
+      logViewer.addLog(`${c.icon} ${c.name}: ${c.detail}`, level);
     }
-    screen.render();
-  });
+  }));
 
   screen.key(['tab'], () => {
-    const focusable = [logViewer, systemPanel, servicesBox, modelPanel, statsBox];
+    const focusable = [logViewer, systemPanel, servicesBox, modelPanel, statsBox].filter((box) => !box.hidden);
     const current = focusable.indexOf(screen.focused);
     const next = (current + 1) % focusable.length;
     focusable[next].focus();
@@ -318,29 +364,12 @@ function createDashboard() {
 
   // ─── Startup ───────────────────────────────────────────────────────
 
-  function cleanup() {
-    if (refreshTimer) {
-      clearInterval(refreshTimer);
-      refreshTimer = null;
-    }
-  }
-
   logViewer.addLog('Dashboard started', 'success');
   logViewer.addLog('Press h for help, q to quit', 'info');
+  logViewer.focus(); // so that the arrow keys scroll the logs
 
-  // Initial data load
-  refreshAll().catch(err => {
-    logViewer.addLog(`Refresh error: ${err.message}`, 'error');
-    screen.render();
-  });
-
-  // Periodic refresh
-  refreshTimer = setInterval(() => {
-    refreshAll().catch(err => {
-      logViewer.addLog(`Refresh error: ${err.message}`, 'error');
-      screen.render();
-    });
-  }, REFRESH_INTERVAL);
+  const refreshTimer = setInterval(refreshAll, dashboardRefreshInterval);
+  refreshAll();
 
   screen.render();
   return screen;
