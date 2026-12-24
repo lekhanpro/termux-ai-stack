@@ -6,7 +6,7 @@
 #   One-command AI development environment for Android via Termux.
 #
 #   Quick start:
-#     curl -sL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash
+#     curl -fsSL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash
 #
 #   Run with --help for the options. Running it again updates the installation.
 #
@@ -50,10 +50,10 @@ Options:
 
 Examples:
   # Full install
-  curl -sL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash
 
   # Ollama and the CLI only
-  curl -sL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash -s -- --minimal
+  curl -fsSL https://raw.githubusercontent.com/lekhanpro/termux-ai-stack/main/installer/install.sh | bash -s -- --minimal
 
   # Another model and port, from a clone
   bash installer/install.sh --model llama3.2:3b --port 9000
