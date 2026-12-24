@@ -110,6 +110,10 @@ function parseValue(name, value) {
   if (name === 'logLevel' && !LOG_LEVELS.includes(text)) {
     throw new Error(`${name} must be one of: ${LOG_LEVELS.join(', ')}`);
   }
+  // Clients send the key in an HTTP header
+  if (name === 'apiKey' && !/^[\x21-\x7e]*$/.test(text)) {
+    throw new Error(`${name} may contain only ASCII letters, digits and symbols, without spaces`);
+  }
   if (text === '' && DEFAULTS[name] !== '') throw new Error(`${name} must not be empty`);
   return text;
 }

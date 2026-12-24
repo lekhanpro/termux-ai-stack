@@ -44,6 +44,8 @@ for (const [key, value, message] of [
   ['apiPort', '8100', /already used by chromadbPort/],
   ['autostart', 'yes', /true or false/],
   ['logLevel', 'loud', /one of/],
+  ['apiKey', 'clé', /only ASCII/],
+  ['apiKey', 'two words', /without spaces/],
   ['defaultModel', ' ', /must not be empty/],
   ['dashboardRefreshInterval', '0', /at least 500/],
 ]) {
